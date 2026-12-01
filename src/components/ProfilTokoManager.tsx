@@ -727,7 +727,7 @@ export default function ProfilTokoManager({
               {/* FOOTER INFO PEMBUATAN SISTEM (SELURUH CABANG) */}
               <div className="mt-3 pt-2.5 border-t border-dashed border-slate-300 text-center space-y-1">
                 <div className="text-[8px] text-slate-600 font-medium leading-snug">
-                  Jasa pembuatan aplikasi kasir, keuangan, karyawan &amp; web untuk 1 toko maupun multi cabang.{' '}
+                  Jasa pembuatan aplikasi custom (kasir, keuangan, karyawan &amp; sistem usaha) untuk 1 toko maupun multi cabang.{' '}
                   <strong className="font-black text-slate-900">Harga bisa didiskusikan!</strong>
                 </div>
                 <div className="text-[8px] text-emerald-800 font-mono font-bold tracking-tight">

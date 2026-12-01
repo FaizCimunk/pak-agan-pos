@@ -448,11 +448,13 @@ class BluetoothPrinterService {
     builder.line('-', 32);
     builder.alignCenter();
     builder.bold(false);
-    builder.text('Jasa pembuatan aplikasi kasir,');
+    builder.text('Jasa pembuatan aplikasi custom');
     builder.newLine();
-    builder.text('keuangan, karyawan & web untuk');
+    builder.text('(kasir, keuangan, karyawan &');
     builder.newLine();
-    builder.text('1 toko maupun multi cabang.');
+    builder.text('sistem usaha) untuk 1 toko');
+    builder.newLine();
+    builder.text('maupun multi cabang.');
     builder.newLine();
     builder.bold(true);
     builder.text('Harga bisa didiskusikan!');

@@ -83,7 +83,7 @@ export default function ReceiptModal({
       `_Terima kasih telah berkunjung ke Serabi Bawel & Wedang Geprek!_`,
       `_Khasiat Alami, Tubuh Sehat_`,
       `-----------------------------------------`,
-      `Jasa pembuatan aplikasi kasir, keuangan, karyawan & web untuk 1 toko maupun multi cabang. *Harga bisa didiskusikan!*`,
+      `Jasa pembuatan aplikasi custom (kasir, keuangan, karyawan & sistem usaha) untuk 1 toko maupun multi cabang. *Harga bisa didiskusikan!*`,
       `*Hubungi: 088221511946*`
     ].join('\n');
 
@@ -370,7 +370,7 @@ export default function ReceiptModal({
                     {/* Footer Info Pembuatan Sistem (Seluruh Cabang) */}
                     <div className="mt-2 pt-1.5 border-t border-dashed border-slate-300 text-center space-y-0.5">
                       <div className="text-[8px] text-slate-700 font-medium leading-snug">
-                        Jasa pembuatan aplikasi kasir, keuangan, karyawan &amp; web untuk 1 toko maupun multi cabang.{' '}
+                        Jasa pembuatan aplikasi custom (kasir, keuangan, karyawan &amp; sistem usaha) untuk 1 toko maupun multi cabang.{' '}
                         <strong className="font-black text-slate-900">Harga bisa didiskusikan!</strong>
                       </div>
                       <div className="text-[8px] text-emerald-800 font-black">
@@ -465,7 +465,7 @@ export default function ReceiptModal({
         {/* Footer Info Pembuatan Sistem Print */}
         <div className="mt-2 pt-1 border-t border-dashed border-black text-center space-y-0.5">
           <div className="text-[7.5px] font-medium leading-snug">
-            Jasa pembuatan aplikasi kasir, keuangan, karyawan &amp; web untuk 1 toko maupun multi cabang.{' '}
+            Jasa pembuatan aplikasi custom (kasir, keuangan, karyawan &amp; sistem usaha) untuk 1 toko maupun multi cabang.{' '}
             <strong className="font-black">Harga bisa didiskusikan!</strong>
           </div>
           <div className="text-[7.5px] font-bold">
