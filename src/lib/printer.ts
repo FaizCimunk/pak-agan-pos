@@ -26,6 +26,7 @@ export function getItemKitchenStation(item: {
     kat.includes('serabi') ||
     katNama.includes('serabi') ||
     name.includes('serabi') ||
+    name.includes('sorabi') ||
     name.includes('kinca') ||
     name.includes('oncom') ||
     name.includes('pandan')
@@ -69,6 +70,7 @@ export function getItemKitchenStation(item: {
     name.includes('dimsum') ||
     name.includes('pangsit') ||
     name.includes('telur') ||
+    name.includes('telor') ||
     name.includes('seblak') ||
     name.includes('batagor') ||
     name.includes('siomay') ||

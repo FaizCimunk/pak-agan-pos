@@ -347,6 +347,7 @@ export default function AdminDashboardPage() {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'pengeluaran_kasbon' }, scheduleRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'absensi' }, scheduleRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'shift' }, scheduleRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'menu' }, scheduleRefresh)
         .subscribe();
     }
 
@@ -3079,10 +3080,14 @@ export default function AdminDashboardPage() {
             ? menuList.filter(item => isMenuSoldAtBranch(item, selectedBranchObj.id))
             : menuList;
 
-          const displayedMenuRows =
+          const displayedMenuRows = (
             selectedBranchObj && menuBranchViewMode === 'branch_only'
               ? branchAllStatusMenus
-              : menuList;
+              : menuList
+          ).slice().sort((a, b) =>
+            (a.nama || '').trim().localeCompare((b.nama || '').trim(), 'id', { sensitivity: 'base' }) ||
+            (a.kode || '').localeCompare(b.kode || '', 'id', { sensitivity: 'base' })
+          );
 
           const selectedBranchShortCode = selectedBranchObj?.kode || 'Cabang';
 
@@ -4163,6 +4168,7 @@ export default function AdminDashboardPage() {
           menu={selectedMenuForEdit}
           isNew={isAddingNewMenu}
           cabangList={cabangList}
+          existingMenus={menuList}
           defaultCabangId={selectedMenuCabangFilter !== 'all' ? selectedMenuCabangFilter : undefined}
           onClose={() => {
             setSelectedMenuForEdit(null);

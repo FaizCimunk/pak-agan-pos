@@ -37,23 +37,28 @@ export default function PosTouchGrid({
   const [tappedItemId, setTappedItemId] = useState<string | null>(null);
 
   const filteredMenu = useMemo(() => {
-    return menuList.filter(item => {
-      if (!item.is_active) return false;
-      const station = getItemKitchenStation(item);
-      const matchesKat = 
-        selectedKatId === 'all' ||
-        (selectedKatId === 'serabi' && station === 'serabi') ||
-        (selectedKatId === 'minuman' && station === 'wedang') ||
-        (selectedKatId === 'makanan' && station === 'makanan');
+    return menuList
+      .filter(item => {
+        if (!item.is_active) return false;
+        const station = getItemKitchenStation(item);
+        const matchesKat = 
+          selectedKatId === 'all' ||
+          (selectedKatId === 'serabi' && station === 'serabi') ||
+          (selectedKatId === 'minuman' && station === 'wedang') ||
+          (selectedKatId === 'makanan' && station === 'makanan');
 
-      const q = searchQuery.toLowerCase().trim();
-      if (!q) return matchesKat;
+        const q = searchQuery.toLowerCase().trim();
+        if (!q) return matchesKat;
 
-      const matchesQuery = (item.nama || '').toLowerCase().includes(q) ||
-                           (item.kode || '').toLowerCase().includes(q) ||
-                           (item.deskripsi || '').toLowerCase().includes(q);
-      return matchesKat && matchesQuery;
-    });
+        const matchesQuery = (item.nama || '').toLowerCase().includes(q) ||
+                             (item.kode || '').toLowerCase().includes(q) ||
+                             (item.deskripsi || '').toLowerCase().includes(q);
+        return matchesKat && matchesQuery;
+      })
+      .sort((a, b) =>
+        (a.nama || '').trim().localeCompare((b.nama || '').trim(), 'id', { sensitivity: 'base' }) ||
+        (a.kode || '').localeCompare(b.kode || '', 'id', { sensitivity: 'base' })
+      );
   }, [menuList, selectedKatId, searchQuery]);
 
   // Count items per 3 core categories

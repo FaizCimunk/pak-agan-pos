@@ -440,8 +440,33 @@ export function getKategoriUuid(idOrCode?: string | null): string | null {
 export const KATEGORI_ID_BY_UUID: Record<string, string> = {
   '6d639aab-ff78-40b3-87df-4c18a4977288': 'kat-sb',
   '26606c3e-0efb-46e2-b7c5-52669da2b7e1': 'kat-wg',
+  '53675ea2-13ef-4506-b2bf-cb1cfe01f442': 'kat-wg',
+  'f2315c7d-81d5-4ff6-b137-98464febfdd3': 'kat-wg',
   'ccae656c-4c48-421f-aa93-efe6e5b28f43': 'kat-6',
 };
+
+export function generateNextMenuCode(existingMenus: Array<{ kode?: string | null }>): string {
+  const usedCodes = new Set(
+    existingMenus
+      .map(m => (m.kode || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  let maxNum = 99;
+  usedCodes.forEach(code => {
+    const match = code.match(/^MN-(\d+)$/);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (!isNaN(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  });
+  let candidate = maxNum + 1;
+  while (usedCodes.has(`MN-${candidate}`)) {
+    candidate++;
+  }
+  return `MN-${candidate}`;
+}
 
 export function normalizeKategoriId(idOrUuid?: string | null): string {
   if (!idOrUuid) return 'kat-wg';
@@ -483,6 +508,12 @@ export function decodeMenuRecord(raw: any): MenuItem {
 
   const isFood = normKatId === 'kat-sb' || normKatId === 'kat-6';
 
+  const parsedHarga = Number(raw.harga) || 15000;
+  const parsedHpp =
+    raw.hpp !== undefined && raw.hpp !== null && raw.hpp !== '' && !isNaN(Number(raw.hpp))
+      ? Number(raw.hpp)
+      : Math.round(parsedHarga * 0.32);
+
   return {
     ...raw,
     kategori_id: normKatId,
@@ -500,8 +531,8 @@ export function decodeMenuRecord(raw: any): MenuItem {
     hpp_es: isFood ? undefined : hppEs,
     has_temperature_option: !isFood && (suhuMode === 'bisa_keduanya' || suhuMode === 'beda_harga_es'),
     default_temperature: isFood ? undefined : (suhuMode === 'khusus_es' ? 'dingin' : 'panas'),
-    harga: Number(raw.harga) || 15000,
-    hpp: Number(raw.hpp) !== undefined ? Number(raw.hpp) : Math.round((Number(raw.harga) || 15000) * 0.32),
+    harga: parsedHarga,
+    hpp: parsedHpp,
   };
 }
 
@@ -720,47 +751,85 @@ export class PosDatabase {
   }
 
   async saveMenu(item: Partial<MenuItem>): Promise<MenuItem> {
-    let current = await this.getMenuList();
+    const current = await this.getMenuList();
+    const prevSnapshot = [...current];
     let savedItem: MenuItem;
 
-    if (item.id) {
-      // Update existing menu
-      const index = current.findIndex(m => m.id === item.id);
-      if (index !== -1) {
-        savedItem = decodeMenuRecord({
-          ...current[index],
-          ...item,
-          kategori_id: normalizeKategoriId(item.kategori_id || current[index].kategori_id),
-          harga: Number(item.harga) !== undefined && !isNaN(Number(item.harga)) ? Number(item.harga) : current[index].harga,
-          harga_es: item.harga_es !== undefined ? (item.harga_es ? Number(item.harga_es) : undefined) : current[index].harga_es,
-          hpp: Number(item.hpp) !== undefined && !isNaN(Number(item.hpp)) ? Number(item.hpp) : (current[index].hpp || Math.round((Number(item.harga) || 15000) * 0.32)),
-          hpp_es: item.hpp_es !== undefined ? (item.hpp_es ? Number(item.hpp_es) : undefined) : current[index].hpp_es,
-          suhu_mode: item.suhu_mode !== undefined ? item.suhu_mode : current[index].suhu_mode,
-          has_variasi_harga: item.has_variasi_harga !== undefined ? item.has_variasi_harga : current[index].has_variasi_harga,
-          varian_nama_1: item.varian_nama_1 !== undefined ? item.varian_nama_1 : current[index].varian_nama_1,
-          varian_harga_1: item.varian_harga_1 !== undefined ? item.varian_harga_1 : current[index].varian_harga_1,
-          varian_hpp_1: item.varian_hpp_1 !== undefined ? item.varian_hpp_1 : current[index].varian_hpp_1,
-          varian_nama_2: item.varian_nama_2 !== undefined ? item.varian_nama_2 : current[index].varian_nama_2,
-          varian_harga_2: item.varian_harga_2 !== undefined ? item.varian_harga_2 : current[index].varian_harga_2,
-          varian_hpp_2: item.varian_hpp_2 !== undefined ? item.varian_hpp_2 : current[index].varian_hpp_2,
-        });
-        current[index] = savedItem;
-      } else {
-        throw new Error(`Menu dengan ID ${item.id} tidak ditemukan.`);
-      }
+    const existingIndex = item.id ? current.findIndex(m => m.id === item.id) : -1;
+    if (item.id && existingIndex === -1) {
+      throw new Error(`Menu dengan ID ${item.id} tidak ditemukan.`);
+    }
+
+    const rawKode =
+      item.kode !== undefined
+        ? item.kode
+        : existingIndex !== -1
+        ? current[existingIndex].kode
+        : generateNextMenuCode(current);
+    const normalizedKode = (rawKode || generateNextMenuCode(current)).trim().toUpperCase();
+
+    // Cegah duplikasi kode menu agar tidak pernah menimpa menu lain di database
+    const conflictingMenu = current.find(
+      m => m.id !== item.id && (m.kode || '').trim().toUpperCase() === normalizedKode
+    );
+    if (conflictingMenu) {
+      throw new Error(
+        `Kode menu "${normalizedKode}" sudah dipakai oleh "${conflictingMenu.nama}". Gunakan kode lain agar menu lama tidak tertimpa.`
+      );
+    }
+
+    if (existingIndex !== -1) {
+      const existing = current[existingIndex];
+      const nextHarga =
+        item.harga !== undefined && item.harga !== null && !isNaN(Number(item.harga))
+          ? Number(item.harga)
+          : existing.harga;
+      const nextHpp =
+        item.hpp !== undefined && item.hpp !== null && !isNaN(Number(item.hpp))
+          ? Number(item.hpp)
+          : (existing.hpp !== undefined ? existing.hpp : Math.round(nextHarga * 0.32));
+
+      savedItem = decodeMenuRecord({
+        ...existing,
+        ...item,
+        kode: normalizedKode,
+        kategori_id: normalizeKategoriId(item.kategori_id || existing.kategori_id),
+        harga: nextHarga,
+        harga_es: 'harga_es' in item ? (item.harga_es ? Number(item.harga_es) : undefined) : existing.harga_es,
+        hpp: nextHpp,
+        hpp_es: 'hpp_es' in item ? (item.hpp_es ? Number(item.hpp_es) : undefined) : existing.hpp_es,
+        suhu_mode: 'suhu_mode' in item ? item.suhu_mode : existing.suhu_mode,
+        has_variasi_harga: 'has_variasi_harga' in item ? item.has_variasi_harga : existing.has_variasi_harga,
+        varian_nama_1: 'varian_nama_1' in item ? item.varian_nama_1 : existing.varian_nama_1,
+        varian_harga_1: 'varian_harga_1' in item ? item.varian_harga_1 : existing.varian_harga_1,
+        varian_hpp_1: 'varian_hpp_1' in item ? item.varian_hpp_1 : existing.varian_hpp_1,
+        varian_nama_2: 'varian_nama_2' in item ? item.varian_nama_2 : existing.varian_nama_2,
+        varian_harga_2: 'varian_harga_2' in item ? item.varian_harga_2 : existing.varian_harga_2,
+        varian_hpp_2: 'varian_hpp_2' in item ? item.varian_hpp_2 : existing.varian_hpp_2,
+      });
+      current[existingIndex] = savedItem;
     } else {
       // Create new menu (pakai UUID agar konsisten antara lokal & Supabase saat edit/hapus)
       const newMenuId = generateUUID();
+      const nextHarga =
+        item.harga !== undefined && item.harga !== null && !isNaN(Number(item.harga))
+          ? Number(item.harga)
+          : 15000;
+      const nextHpp =
+        item.hpp !== undefined && item.hpp !== null && !isNaN(Number(item.hpp))
+          ? Number(item.hpp)
+          : Math.round(nextHarga * 0.32);
+
       savedItem = decodeMenuRecord({
         id: newMenuId,
         kategori_id: normalizeKategoriId(item.kategori_id),
         kategori_nama: item.kategori_nama,
-        kode: item.kode || `MN-${Math.floor(10 + Math.random() * 90)}`,
+        kode: normalizedKode,
         nama: item.nama || 'Minuman Herbal Baru',
         deskripsi: item.deskripsi || '',
-        harga: Number(item.harga) || 15000,
+        harga: nextHarga,
         harga_es: item.harga_es ? Number(item.harga_es) : undefined,
-        hpp: Number(item.hpp) || Math.round((Number(item.harga) || 15000) * 0.32),
+        hpp: nextHpp,
         hpp_es: item.hpp_es ? Number(item.hpp_es) : undefined,
         suhu_mode: item.suhu_mode,
         has_variasi_harga: item.has_variasi_harga,
@@ -779,50 +848,64 @@ export class PosDatabase {
       current.push(savedItem);
     }
 
+    if (isSupabaseConfigured && supabase && !isNavigatorOffline()) {
+      const supabaseMenuId =
+        getMenuUuid(savedItem.id) ||
+        (isValidUuid(savedItem.id) ? savedItem.id : null) ||
+        getMenuUuid(savedItem.kode) ||
+        generateUUID();
+      const supabaseKatId = getKategoriUuid(savedItem.kategori_id);
+
+      const metaToSave = {
+        kategori_id: savedItem.kategori_id,
+        has_variasi_harga: savedItem.has_variasi_harga,
+        varian_nama_1: savedItem.varian_nama_1,
+        varian_harga_1: savedItem.varian_harga_1,
+        varian_hpp_1: savedItem.varian_hpp_1,
+        varian_nama_2: savedItem.varian_nama_2,
+        varian_harga_2: savedItem.varian_harga_2,
+        varian_hpp_2: savedItem.varian_hpp_2,
+        suhu_mode: savedItem.suhu_mode,
+        harga_es: savedItem.harga_es,
+        hpp_es: savedItem.hpp_es,
+      };
+      const cleanDesk = (savedItem.deskripsi || '').replace(/\s*\[\[VMETA:[\s\S]*?\]\]/g, '').trim();
+      const packedDeskripsi = cleanDesk ? `${cleanDesk} [[VMETA:${JSON.stringify(metaToSave)}]]` : `[[VMETA:${JSON.stringify(metaToSave)}]]`;
+
+      const supabaseRow: any = {
+        id: supabaseMenuId,
+        kategori_id: supabaseKatId,
+        kode: savedItem.kode,
+        nama: savedItem.nama,
+        deskripsi: packedDeskripsi,
+        harga: savedItem.harga,
+        hpp: savedItem.hpp ?? 0,
+        gambar: savedItem.gambar || null,
+        is_favorite: !!savedItem.is_favorite,
+        is_active: savedItem.is_active !== false,
+        cabang_ids: savedItem.cabang_ids || [],
+      };
+
+      const { error: upsertErr } = await withQueryTimeout(
+        supabase.from('menu').upsert(supabaseRow, { onConflict: 'id' })
+      );
+      if (upsertErr) {
+        saveLocalCache(STORAGE_KEYS.MENU, prevSnapshot);
+        if (isDuplicatePgError(upsertErr)) {
+          throw new Error(`Kode menu "${savedItem.kode}" sudah terdaftar di server. Gunakan kode menu lain.`);
+        }
+        throw new Error(`Gagal menyimpan menu ke server: ${upsertErr.message}`);
+      }
+      savedItem = { ...savedItem, id: supabaseMenuId };
+      const idxAfter = current.findIndex(m => m.id === savedItem.id || m.kode === savedItem.kode);
+      if (idxAfter !== -1) {
+        current[idxAfter] = savedItem;
+      }
+    }
+
     saveLocal(STORAGE_KEYS.MENU, current);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('pak_agan_db_updated'));
-    }
-
-    if (isSupabaseConfigured && supabase) {
-      try {
-        const supabaseMenuId = getMenuUuid(savedItem.id) || getMenuUuid(savedItem.kode) || (isValidUuid(savedItem.id) ? savedItem.id : generateUUID());
-        const supabaseKatId = getKategoriUuid(savedItem.kategori_id);
-
-        const metaToSave = {
-          kategori_id: savedItem.kategori_id,
-          has_variasi_harga: savedItem.has_variasi_harga,
-          varian_nama_1: savedItem.varian_nama_1,
-          varian_harga_1: savedItem.varian_harga_1,
-          varian_hpp_1: savedItem.varian_hpp_1,
-          varian_nama_2: savedItem.varian_nama_2,
-          varian_harga_2: savedItem.varian_harga_2,
-          varian_hpp_2: savedItem.varian_hpp_2,
-          suhu_mode: savedItem.suhu_mode,
-          harga_es: savedItem.harga_es,
-          hpp_es: savedItem.hpp_es,
-        };
-        const cleanDesk = (savedItem.deskripsi || '').replace(/\s*\[\[VMETA:[\s\S]*?\]\]/g, '').trim();
-        const packedDeskripsi = cleanDesk ? `${cleanDesk} [[VMETA:${JSON.stringify(metaToSave)}]]` : `[[VMETA:${JSON.stringify(metaToSave)}]]`;
-
-        const supabaseRow: any = {
-          id: supabaseMenuId,
-          kategori_id: supabaseKatId,
-          kode: savedItem.kode,
-          nama: savedItem.nama,
-          deskripsi: packedDeskripsi,
-          harga: savedItem.harga,
-          hpp: savedItem.hpp || 0,
-          gambar: savedItem.gambar || null,
-          is_favorite: !!savedItem.is_favorite,
-          is_active: savedItem.is_active !== false,
-          cabang_ids: savedItem.cabang_ids || [],
-        };
-
-        await supabase.from('menu').upsert(supabaseRow, { onConflict: 'kode' });
-      } catch (e) {
-        console.warn('Supabase saveMenu fallback local:', e);
-      }
     }
 
     return savedItem;
@@ -830,24 +913,27 @@ export class PosDatabase {
 
   async deleteMenu(id: string): Promise<boolean> {
     let current = await this.getMenuList();
+    const prevSnapshot = [...current];
     const targetItem = current.find(m => m.id === id);
     current = current.filter(m => m.id !== id);
+
+    if (isSupabaseConfigured && supabase && !isNavigatorOffline()) {
+      const uuid = getMenuUuid(id) || (isValidUuid(id) ? id : null);
+      const { error: delErr } = uuid
+        ? await withQueryTimeout(supabase.from('menu').delete().eq('id', uuid))
+        : targetItem?.kode
+        ? await withQueryTimeout(supabase.from('menu').delete().eq('kode', targetItem.kode))
+        : { error: null };
+
+      if (delErr) {
+        saveLocalCache(STORAGE_KEYS.MENU, prevSnapshot);
+        throw new Error(`Gagal menghapus menu di server: ${delErr.message}`);
+      }
+    }
+
     saveLocal(STORAGE_KEYS.MENU, current);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('pak_agan_db_updated'));
-    }
-
-    if (isSupabaseConfigured && supabase) {
-      try {
-        const uuid = getMenuUuid(id) || (isValidUuid(id) ? id : null);
-        if (uuid) {
-          await supabase.from('menu').delete().eq('id', uuid);
-        } else if (targetItem?.kode) {
-          await supabase.from('menu').delete().eq('kode', targetItem.kode);
-        }
-      } catch (e) {
-        console.warn('Supabase deleteMenu fallback local:', e);
-      }
     }
 
     return true;

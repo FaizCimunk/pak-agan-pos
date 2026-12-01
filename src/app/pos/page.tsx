@@ -309,6 +309,7 @@ export default function PosPage() {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'transaksi' }, scheduleSync)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'cabang' }, scheduleSync)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'absensi' }, scheduleSync)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'menu' }, scheduleSync)
         .subscribe();
     }
 

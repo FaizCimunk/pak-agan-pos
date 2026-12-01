@@ -21,13 +21,14 @@ import {
   Snowflake
 } from 'lucide-react';
 import { MenuItem, Cabang } from '@/lib/types';
-import { db, isBranchMatch, normalizeKategoriId } from '@/lib/db';
+import { db, isBranchMatch, normalizeKategoriId, generateNextMenuCode } from '@/lib/db';
 import { formatRupiah, formatNominal, parseNominal } from '@/lib/utils';
 
 interface EditMenuModalProps {
   menu: MenuItem | null;
   isNew?: boolean;
   cabangList?: Cabang[];
+  existingMenus?: MenuItem[];
   defaultCabangId?: string;
   onClose: () => void;
   onSuccess: (menu: MenuItem) => void;
@@ -43,6 +44,7 @@ export default function EditMenuModal({
   menu,
   isNew = false,
   cabangList = [],
+  existingMenus = [],
   defaultCabangId,
   onClose,
   onSuccess,
@@ -91,8 +93,12 @@ export default function EditMenuModal({
     const newLen = formatted.length;
     const posDiff = newLen - oldLen;
     requestAnimationFrame(() => {
-      const targetPos = Math.max(0, oldPos + posDiff);
-      input.setSelectionRange(targetPos, targetPos);
+      if (typeof document !== 'undefined' && document.activeElement === input) {
+        try {
+          const targetPos = Math.max(0, Math.min(newLen, oldPos + posDiff));
+          input.setSelectionRange(targetPos, targetPos);
+        } catch {}
+      }
     });
   };
 
@@ -176,7 +182,16 @@ export default function EditMenuModal({
       }
     } else {
       setNama('');
-      setKode(`MN-${Math.floor(10 + Math.random() * 90)}`);
+      setKode(generateNextMenuCode(existingMenus));
+      if (existingMenus.length === 0) {
+        db.getMenuList()
+          .then(list => {
+            if (list && list.length > 0) {
+              setKode(prev => (prev === 'MN-100' ? generateNextMenuCode(list) : prev));
+            }
+          })
+          .catch(() => {});
+      }
       setKategoriId('kat-wg');
       setHarga(15000);
       setHargaEs(17000);
@@ -426,6 +441,46 @@ export default function EditMenuModal({
                     </select>
                   </div>
                 </div>
+
+                {/* Peringatan pintar jika nama menu tampak tidak sesuai kategori dapur */}
+                {(() => {
+                  const lowerName = nama.toLowerCase();
+                  const normKat = normalizeKategoriId(kategoriId);
+                  const looksLikeSerabi = /\b(serabi|sorabi|ketan)\b/i.test(lowerName);
+                  const looksLikeDrink =
+                    /\b(wedang|rempah|es|teh|kopi|jahe|bajigur|sekoteng|stmj|lemon|gooday|susu|jeruk|tarik)\b/i.test(lowerName) &&
+                    !/\b(serabi|sorabi|ketan|pisang|singkong|kentang|telur|telor|indomie|mie)\b/i.test(lowerName);
+
+                  if (looksLikeSerabi && normKat !== 'kat-sb') {
+                    return (
+                      <div className="p-2 rounded-xl bg-amber-50 border border-amber-300 text-[10px] text-amber-950 flex items-center justify-between gap-2">
+                        <span className="font-bold">Terdeteksi menu Serabi/Ketan.</span>
+                        <button
+                          type="button"
+                          onClick={() => setKategoriId('kat-sb')}
+                          className="px-2 py-0.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-black shrink-0 cursor-pointer"
+                        >
+                          Pindah ke Serabi
+                        </button>
+                      </div>
+                    );
+                  }
+                  if (looksLikeDrink && normKat === 'kat-6') {
+                    return (
+                      <div className="p-2 rounded-xl bg-teal-50 border border-teal-300 text-[10px] text-teal-950 flex items-center justify-between gap-2">
+                        <span className="font-bold">Terdeteksi minuman (opsi Panas/Es ada di kategori Minuman).</span>
+                        <button
+                          type="button"
+                          onClick={() => setKategoriId('kat-wg')}
+                          className="px-2 py-0.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-black shrink-0 cursor-pointer"
+                        >
+                          Pindah ke Minuman
+                        </button>
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
               </div>
 
               {/* Card 2 & 3: Kondisional - Makanan/Serabi (Bisa 1 Porsi atau 2 Variasi) vs Minuman (Opsi Panas/Es & Beda Harga) */}
