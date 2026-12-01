@@ -724,16 +724,14 @@ export default function ProfilTokoManager({
                 {(strukFooter || 'Khasiat Alami, Tubuh Sehat\nTerima Kasih Atas Kunjungan Anda').replace(/---?\s*www\.pakagan\.id\s*---?/gi, '').replace(/www\.pakagan\.id/gi, '').trim()}
               </div>
 
-              {/* FOOTER PROMOSI PATEN PERMANEN IVOKGRUP (SELURUH CABANG) */}
+              {/* FOOTER INFO PEMBUATAN SISTEM (SELURUH CABANG) */}
               <div className="mt-3 pt-2.5 border-t border-dashed border-slate-300 text-center space-y-1">
-                <div className="text-[9px] font-black uppercase tracking-wider text-slate-900 leading-snug">
-                  Punya usaha tapi ribet urus sistem &amp; promosi?
-                </div>
-                <div className="text-[8px] text-slate-600 font-medium">
-                  Kami siapkan aplikasi kasir, keuangan, karyawan, website hingga konten medsos!
+                <div className="text-[8px] text-slate-600 font-medium leading-snug">
+                  Jasa pembuatan aplikasi kasir, keuangan, karyawan &amp; web untuk 1 toko maupun multi cabang.{' '}
+                  <strong className="font-black text-slate-900">Harga bisa didiskusikan!</strong>
                 </div>
                 <div className="text-[8px] text-emerald-800 font-mono font-bold tracking-tight">
-                  www.ivokgrup.com
+                  Hubungi: 088221511946
                 </div>
               </div>
 

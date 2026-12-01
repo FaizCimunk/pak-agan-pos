@@ -83,9 +83,8 @@ export default function ReceiptModal({
       `_Terima kasih telah berkunjung ke Serabi Bawel & Wedang Geprek!_`,
       `_Khasiat Alami, Tubuh Sehat_`,
       `-----------------------------------------`,
-      `*Punya usaha tapi ribet urus sistem & promosi?*`,
-      `*Kami siapkan aplikasi kasir, keuangan, karyawan, website hingga konten medsos!*`,
-      `*www.ivokgrup.com*`
+      `Jasa pembuatan aplikasi kasir, keuangan, karyawan & web untuk 1 toko maupun multi cabang. *Harga bisa didiskusikan!*`,
+      `*Hubungi: 088221511946*`
     ].join('\n');
 
     window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank');
@@ -368,16 +367,14 @@ export default function ReceiptModal({
                       {(cabang.struk_footer || 'Khasiat Alami, Tubuh Sehat\nTerima Kasih Atas Kunjungan Anda').replace(/---?\s*www\.pakagan\.id\s*---?/gi, '').replace(/www\.pakagan\.id/gi, '').trim()}
                     </div>
 
-                    {/* Footer Promosi Paten Permanen ivokgrup (Seluruh Cabang) */}
+                    {/* Footer Info Pembuatan Sistem (Seluruh Cabang) */}
                     <div className="mt-2 pt-1.5 border-t border-dashed border-slate-300 text-center space-y-0.5">
-                      <div className="text-[8.5px] font-black uppercase tracking-wider text-slate-800 leading-snug">
-                        Punya usaha tapi ribet urus sistem &amp; promosi?
+                      <div className="text-[8px] text-slate-700 font-medium leading-snug">
+                        Jasa pembuatan aplikasi kasir, keuangan, karyawan &amp; web untuk 1 toko maupun multi cabang.{' '}
+                        <strong className="font-black text-slate-900">Harga bisa didiskusikan!</strong>
                       </div>
-                      <div className="text-[8px] text-slate-600 font-medium">
-                        Kami siapkan aplikasi kasir, keuangan, karyawan, website hingga konten medsos!
-                      </div>
-                      <div className="text-[8px] text-emerald-800 font-bold">
-                        www.ivokgrup.com
+                      <div className="text-[8px] text-emerald-800 font-black">
+                        Hubungi: 088221511946
                       </div>
                     </div>
                   </div>
@@ -465,16 +462,14 @@ export default function ReceiptModal({
           {(cabang.struk_footer || 'Khasiat Alami, Tubuh Sehat\nTerima Kasih Atas Kunjungan Anda!').replace(/---?\s*www\.pakagan\.id\s*---?/gi, '').replace(/www\.pakagan\.id/gi, '').trim()}
         </div>
 
-        {/* Footer Promosi Paten Permanen ivokgrup Print */}
+        {/* Footer Info Pembuatan Sistem Print */}
         <div className="mt-2 pt-1 border-t border-dashed border-black text-center space-y-0.5">
-          <div className="text-[8px] font-black uppercase tracking-wider leading-snug">
-            Punya usaha tapi ribet urus sistem &amp; promosi?
-          </div>
-          <div className="text-[7.5px] font-medium">
-            Kami siapkan aplikasi kasir, keuangan, karyawan, website hingga konten medsos!
+          <div className="text-[7.5px] font-medium leading-snug">
+            Jasa pembuatan aplikasi kasir, keuangan, karyawan &amp; web untuk 1 toko maupun multi cabang.{' '}
+            <strong className="font-black">Harga bisa didiskusikan!</strong>
           </div>
           <div className="text-[7.5px] font-bold">
-            www.ivokgrup.com
+            Hubungi: 088221511946
           </div>
         </div>
       </div>

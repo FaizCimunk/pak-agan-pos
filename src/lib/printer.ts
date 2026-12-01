@@ -444,23 +444,20 @@ class BluetoothPrinterService {
       builder.newLine();
     }
 
-    // Footer Promosi Paten Permanen ivokgrup untuk Seluruh Cabang (Tidak Bisa Dirubah)
+    // Footer Info Pembuatan Sistem untuk Seluruh Cabang
     builder.line('-', 32);
     builder.alignCenter();
-    builder.bold(true);
-    builder.text('Punya usaha tapi ribet');
-    builder.newLine();
-    builder.text('urus sistem & promosi?');
-    builder.newLine();
     builder.bold(false);
-    builder.text('Kami siapkan aplikasi kasir,');
+    builder.text('Jasa pembuatan aplikasi kasir,');
     builder.newLine();
-    builder.text('keuangan, karyawan, website');
+    builder.text('keuangan, karyawan & web untuk');
     builder.newLine();
-    builder.text('hingga konten medsos!');
+    builder.text('1 toko maupun multi cabang.');
     builder.newLine();
     builder.bold(true);
-    builder.text('www.ivokgrup.com');
+    builder.text('Harga bisa didiskusikan!');
+    builder.newLine();
+    builder.text('Hubungi: 088221511946');
     builder.newLine();
     builder.bold(false);
 
