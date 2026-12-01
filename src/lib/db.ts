@@ -1972,24 +1972,32 @@ export class PosDatabase {
     saveLocal(STORAGE_KEYS.ABSENSI, all);
 
     // Otomatis sinkronisasi Upah Masuk (+ Kredit) ke Dompet Karyawan saat absensi di-ACC
+    const existingLogs = await this.getTabunganKaryawanList();
+    const isSameKar = (idA?: string | null, idB?: string | null) =>
+      Boolean(idA && idB && (idA === idB || (getKaryawanUuid(idA) && getKaryawanUuid(idA) === getKaryawanUuid(idB))));
+
     for (const rec of records) {
       if (!rec.karyawan_id) continue;
       const upah = Number(rec.upah_harian_terhitung) > 0
         ? Number(rec.upah_harian_terhitung)
         : (rec.status === 'hadir' ? 100000 : rec.status === 'setengah_hari' ? 50000 : 0);
 
-      const existingLogs = loadLocal<TabunganKaryawanItem[]>(STORAGE_KEYS.TABUNGAN_KARYAWAN, INITIAL_TABUNGAN_KARYAWAN);
-
       if (targetStatus === 'approved' && upah > 0) {
-        const alreadyCredited = existingLogs.some(
-          l => l.karyawan_id === rec.karyawan_id && (
-            l.ref_id === rec.id || 
-            l.keterangan?.includes(`[ABS:${rec.id}]`) ||
-            (l.kategori === 'upah_hadir' && l.tanggal === rec.tanggal && l.nominal === upah)
-          )
-        );
+        const alreadyCredited = existingLogs.some(l => {
+          if (!isSameKar(l.karyawan_id, rec.karyawan_id) || l.tipe !== 'setor') return false;
+          const ket = l.keterangan || '';
+          if (l.ref_id === rec.id || ket.includes(`[ABS:${rec.id}]`)) return true;
+          if (
+            l.tanggal === rec.tanggal &&
+            Number(l.nominal) === upah &&
+            (l.kategori === 'upah_hadir' || ket.toLowerCase().includes('upah hadir presensi'))
+          ) {
+            return true;
+          }
+          return false;
+        });
         if (!alreadyCredited) {
-          await this.setorTabunganKaryawan(
+          const added = await this.setorTabunganKaryawan(
             rec.karyawan_id,
             upah,
             `Upah Hadir Presensi (${rec.tanggal}) [ABS:${rec.id}]`,
@@ -2001,22 +2009,28 @@ export class PosDatabase {
               createdAt: nowIso,
             }
           );
+          existingLogs.unshift(added);
         }
       } else if (targetStatus === 'rejected' && upah > 0) {
-        const wasCredited = existingLogs.some(
-          l => l.karyawan_id === rec.karyawan_id && (
-            l.ref_id === rec.id || 
-            l.keterangan?.includes(`[ABS:${rec.id}]`)
-          )
-        );
+        const wasCredited = existingLogs.some(l => {
+          if (!isSameKar(l.karyawan_id, rec.karyawan_id) || l.tipe !== 'setor') return false;
+          const ket = l.keterangan || '';
+          return (
+            l.ref_id === rec.id ||
+            ket.includes(`[ABS:${rec.id}]`) ||
+            (l.tanggal === rec.tanggal &&
+              Number(l.nominal) === upah &&
+              (l.kategori === 'upah_hadir' || ket.toLowerCase().includes('upah hadir presensi')))
+          );
+        });
         const alreadyDebitedBack = existingLogs.some(
-          l => l.karyawan_id === rec.karyawan_id && (
+          l => isSameKar(l.karyawan_id, rec.karyawan_id) && (
             l.ref_id === `batal-${rec.id}` || 
             l.keterangan?.includes(`[BATAL_ABS:${rec.id}]`)
           )
         );
         if (wasCredited && !alreadyDebitedBack) {
-          await this.tarikTabunganKaryawan(
+          const debited = await this.tarikTabunganKaryawan(
             rec.karyawan_id,
             upah,
             `Koreksi Pembatalan Presensi (${rec.tanggal}) [BATAL_ABS:${rec.id}]`,
@@ -2029,6 +2043,7 @@ export class PosDatabase {
               createdAt: nowIso,
             }
           );
+          existingLogs.unshift(debited);
         }
       }
     }
@@ -2341,6 +2356,9 @@ export class PosDatabase {
       if (existingAbs) {
         existingAbs.jam_masuk = jamMasukAktual;
         existingAbs.status = 'hadir';
+        if (!existingAbs.approval_status) {
+          existingAbs.approval_status = 'pending';
+        }
         if (!existingAbs.catatan || existingAbs.catatan.includes('Shift')) {
           existingAbs.catatan = `Buka Shift ${jamMasukAktual}`;
         }
@@ -2358,6 +2376,7 @@ export class PosDatabase {
           upah_harian_terhitung: upah,
           catatan: `Buka Shift ${jamMasukAktual}`,
           recorded_by: karyawan_nama,
+          approval_status: 'pending',
         });
       }
       saveLocal(STORAGE_KEYS.ABSENSI, absensiList);
@@ -4258,24 +4277,41 @@ export class PosDatabase {
     return true;
   }
 
-  async syncPastApprovedAbsensiToDompet(): Promise<{ syncedAbsensi: number; syncedKasbon: number; message: string }> {
-    const allAbsensi = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, INITIAL_ABSENSI);
-    const allExpenses = loadLocal<PengeluaranKasbon[]>(STORAGE_KEYS.EXPENSES, INITIAL_EXPENSES);
-    const existingLogs = loadLocal<TabunganKaryawanItem[]>(STORAGE_KEYS.TABUNGAN_KARYAWAN, INITIAL_TABUNGAN_KARYAWAN);
-    const allKars = await this.getAllKaryawan();
+  async syncPastApprovedAbsensiToDompet(
+    targetKaryawanId?: string
+  ): Promise<{ syncedAbsensi: number; syncedKasbon: number; message: string }> {
+    const [allAbsensi, allExpenses, existingLogs, allKars] = await Promise.all([
+      this.getAbsensiList(targetKaryawanId),
+      this.getPengeluaranList(),
+      this.getTabunganKaryawanList(targetKaryawanId),
+      this.getAllKaryawan(),
+    ]);
+
+    const isSameKar = (idA?: string | null, idB?: string | null) =>
+      Boolean(idA && idB && (idA === idB || (getKaryawanUuid(idA) && getKaryawanUuid(idA) === getKaryawanUuid(idB))));
+
+    const getResetBound = (karId: string) => {
+      const kar = allKars.find(k => isSameKar(k.id, karId));
+      const resetLog = existingLogs
+        .filter(l => isSameKar(l.karyawan_id, karId) && (l.keterangan || '').includes('[RESET AUDIT]'))
+        .sort((x, y) => (y.created_at || y.tanggal || '').localeCompare(x.created_at || x.tanggal || ''))[0];
+      const resetIso = kar?.last_reset_at || resetLog?.created_at || '';
+      const resetDate = resetIso ? resetIso.slice(0, 10) : (resetLog?.tanggal || '');
+      return { resetIso, resetDate };
+    };
 
     let syncedAbsensi = 0;
     let syncedKasbon = 0;
 
     // 1. Audit absensi approved yang belum ada kreditnya di dompet
     for (const a of allAbsensi) {
+      if (targetKaryawanId && !isSameKar(a.karyawan_id, targetKaryawanId)) continue;
       if (a.approval_status === 'approved' && a.karyawan_id && (a.status === 'hadir' || a.status === 'setengah_hari')) {
         // Jangan pulihkan presensi lama yang terjadi sebelum tanggal/jam akun staf di-reset oleh Owner!
-        const kar = allKars.find(k => k.id === a.karyawan_id || getKaryawanUuid(k.id) === getKaryawanUuid(a.karyawan_id));
-        if (kar?.last_reset_at) {
-          const resetIso = kar.last_reset_at;
+        const { resetIso, resetDate } = getResetBound(a.karyawan_id);
+        if (resetIso || resetDate) {
           const aCreated = a.approved_at || a.created_at || `${a.tanggal}T23:59:59`;
-          if (aCreated <= resetIso || a.tanggal <= resetIso.slice(0, 10)) {
+          if ((resetIso && aCreated <= resetIso) || (resetDate && a.tanggal <= resetDate)) {
             continue;
           }
         }
@@ -4283,15 +4319,21 @@ export class PosDatabase {
         const upah = Number(a.upah_harian_terhitung) > 0
           ? Number(a.upah_harian_terhitung)
           : (a.status === 'hadir' ? 100000 : 50000);
-        const alreadyCredited = existingLogs.some(
-          l => l.karyawan_id === a.karyawan_id && (
-            l.ref_id === a.id || 
-            l.keterangan?.includes(`[ABS:${a.id}]`) ||
-            (l.kategori === 'upah_hadir' && l.tanggal === a.tanggal && l.nominal === upah)
-          )
-        );
+        const alreadyCredited = existingLogs.some(l => {
+          if (!isSameKar(l.karyawan_id, a.karyawan_id) || l.tipe !== 'setor') return false;
+          const ket = l.keterangan || '';
+          if (l.ref_id === a.id || ket.includes(`[ABS:${a.id}]`)) return true;
+          if (
+            l.tanggal === a.tanggal &&
+            Number(l.nominal) === upah &&
+            (l.kategori === 'upah_hadir' || ket.toLowerCase().includes('upah hadir presensi'))
+          ) {
+            return true;
+          }
+          return false;
+        });
         if (!alreadyCredited && upah > 0) {
-          await this.setorTabunganKaryawan(
+          const added = await this.setorTabunganKaryawan(
             a.karyawan_id,
             upah,
             `Upah Hadir Presensi (${a.tanggal}) [ABS:${a.id}]`,
@@ -4303,6 +4345,7 @@ export class PosDatabase {
               createdAt: a.approved_at || a.created_at || new Date().toISOString(),
             }
           );
+          existingLogs.unshift(added);
           syncedAbsensi++;
         }
       }
@@ -4310,25 +4353,34 @@ export class PosDatabase {
 
     // 2. Audit kasbon approved yang belum ada debitnya di dompet
     for (const e of allExpenses) {
+      if (targetKaryawanId && !isSameKar(e.karyawan_id, targetKaryawanId)) continue;
       if (e.jenis === 'kasbon' && e.status === 'approved' && e.karyawan_id && e.nominal > 0) {
         // Jangan pulihkan kasbon lama yang terjadi sebelum tanggal/jam akun staf di-reset oleh Owner!
-        const kar = allKars.find(k => k.id === e.karyawan_id || getKaryawanUuid(k.id) === getKaryawanUuid(e.karyawan_id));
-        if (kar?.last_reset_at) {
-          const resetIso = kar.last_reset_at;
+        const { resetIso, resetDate } = getResetBound(e.karyawan_id);
+        if (resetIso || resetDate) {
           const eCreated = e.approved_at || e.tanggal || e.created_at || new Date().toISOString();
-          if (eCreated <= resetIso || (e.tanggal || '').slice(0, 10) <= resetIso.slice(0, 10)) {
+          const eDate = (e.tanggal || '').slice(0, 10);
+          if ((resetIso && eCreated <= resetIso) || (resetDate && eDate <= resetDate)) {
             continue;
           }
         }
 
-        const alreadyDebited = existingLogs.some(
-          l => l.karyawan_id === e.karyawan_id && (
-            l.ref_id === e.id || 
-            l.keterangan?.includes(`[EXP:${e.id}]`)
-          )
-        );
+        const alreadyDebited = existingLogs.some(l => {
+          if (!isSameKar(l.karyawan_id, e.karyawan_id) || l.tipe !== 'tarik') return false;
+          const ket = l.keterangan || '';
+          if (l.ref_id === e.id || ket.includes(`[EXP:${e.id}]`)) return true;
+          const eDate = (e.tanggal || '').slice(0, 10);
+          if (
+            l.tanggal === eDate &&
+            Number(l.nominal) === Number(e.nominal) &&
+            (l.kategori === 'kasbon' || ket.toLowerCase().includes('pengambilan kasbon'))
+          ) {
+            return true;
+          }
+          return false;
+        });
         if (!alreadyDebited) {
-          await this.tarikTabunganKaryawan(
+          const debited = await this.tarikTabunganKaryawan(
             e.karyawan_id,
             e.nominal,
             `Pengambilan Kasbon: ${e.keperluan} [EXP:${e.id}]`,
@@ -4341,6 +4393,7 @@ export class PosDatabase {
               createdAt: e.approved_at || e.tanggal || new Date().toISOString(),
             }
           );
+          existingLogs.unshift(debited);
           syncedKasbon++;
         }
       }

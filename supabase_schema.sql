@@ -421,6 +421,10 @@ BEGIN
         ALTER PUBLICATION supabase_realtime ADD TABLE menu;
     EXCEPTION WHEN duplicate_object THEN NULL;
     END;
+    BEGIN
+        ALTER PUBLICATION supabase_realtime ADD TABLE karyawan;
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END;
 END $$;
 
 -- ------------------------------------------------------------------------------

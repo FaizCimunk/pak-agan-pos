@@ -91,7 +91,7 @@ export default function BranchAttendanceModal({
         jam_masuk: jamMasuk,
         jam_pulang: jamPulang,
         catatan: rec.catatan && !rec.catatan.includes('Shift Sore-Malam') ? rec.catatan : '',
-        approval_status: rec.approval_status || 'approved',
+        approval_status: rec.approval_status || (rec.approved_at ? 'approved' : 'pending'),
         alasan_penolakan: rec.alasan_penolakan,
         initialSnapshot: `${status}|${jamMasuk}|${jamPulang}`,
       });

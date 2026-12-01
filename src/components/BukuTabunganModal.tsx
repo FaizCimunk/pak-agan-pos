@@ -253,7 +253,7 @@ export default function BukuTabunganModal({
     setErrorMsg('');
     setSuccessMsg('');
     try {
-      const res = await db.syncPastApprovedAbsensiToDompet();
+      const res = await db.syncPastApprovedAbsensiToDompet(karyawan.id);
       setSuccessMsg(res.message);
       await loadLogs();
       await onSuccess();

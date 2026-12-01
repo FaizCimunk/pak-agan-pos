@@ -348,6 +348,8 @@ export default function AdminDashboardPage() {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'absensi' }, scheduleRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'shift' }, scheduleRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'menu' }, scheduleRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'tabungan_karyawan_log' }, scheduleRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'karyawan' }, scheduleRefresh)
         .subscribe();
     }
 
