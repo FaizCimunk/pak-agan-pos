@@ -37,6 +37,7 @@ export interface ShiftAuditSummary {
   saldoSistem: number;
   saldoFisik: number;
   selisih: number;
+  isAutoClosedUnverified: boolean;
   unpaidNoteMatches: string[];
   unpaidCount: number;
   unpaidTotal: number;
@@ -131,6 +132,11 @@ export function getShiftAuditSummary(
   const saldoSistem = Number(shift.modal_awal || 0) + tunai - belanjaLaciApproved - kasbonLaciApproved;
   const saldoFisik = Number(shift.saldo_akhir_fisik || 0);
   const selisih = shift.status === 'closed' ? saldoFisik - saldoSistem : 0;
+  const isAutoClosedUnverified =
+    shift.status === 'closed' &&
+    saldoFisik === 0 &&
+    saldoSistem > 0 &&
+    /auto-tutup|tutup buku otomatis/i.test(shift.catatan || '');
 
   const lossTrx = transaksiList
     .filter(
@@ -186,6 +192,7 @@ export function getShiftAuditSummary(
     saldoSistem,
     saldoFisik,
     selisih,
+    isAutoClosedUnverified,
     unpaidNoteMatches,
     unpaidCount,
     unpaidTotal,
@@ -241,7 +248,7 @@ export default function ShiftMutasiModal({
   const shiftDate = getShiftOperationalDate(shift);
   const closeDate = shift.waktu_tutup ? toWibDateString(shift.waktu_tutup) : '';
   const closedPastMidnight = Boolean(closeDate && shiftDate && closeDate !== shiftDate);
-  const isShortCash = shift.status === 'closed' && audit.selisih < 0;
+  const isShortCash = shift.status === 'closed' && audit.selisih < 0 && !audit.isAutoClosedUnverified;
 
   const fallbackCabang: Cabang = cabang || {
     id: shift.cabang_id,
@@ -352,7 +359,9 @@ export default function ShiftMutasiModal({
               {shift.status === 'closed' && (
                 <div
                   className={`p-2 rounded-xl border flex justify-between items-center font-black ${
-                    audit.selisih === 0
+                    audit.isAutoClosedUnverified
+                      ? 'bg-amber-50 border-amber-300 text-amber-900'
+                      : audit.selisih === 0
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                       : audit.selisih > 0
                       ? 'bg-blue-50 border-blue-200 text-blue-800'
@@ -360,14 +369,18 @@ export default function ShiftMutasiModal({
                   }`}
                 >
                   <span>
-                    {audit.selisih === 0
+                    {audit.isAutoClosedUnverified
+                      ? 'Auto-Tutup (Belum Hitung Fisik)'
+                      : audit.selisih === 0
                       ? 'Status Kas Laci: PAS'
                       : audit.selisih > 0
                       ? 'Surplus / Lebih Uang'
                       : 'KAS TEKOR / MINUS'}
                   </span>
                   <span className="font-mono">
-                    {audit.selisih === 0
+                    {audit.isAutoClosedUnverified
+                      ? 'Belum Input'
+                      : audit.selisih === 0
                       ? 'Rp 0'
                       : `${audit.selisih > 0 ? '+' : '-'}${formatRupiah(Math.abs(audit.selisih))}`}
                   </span>

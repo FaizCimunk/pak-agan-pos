@@ -1690,7 +1690,7 @@ export default function AdminDashboardPage() {
                       audit: getShiftAuditSummary(s, transaksiList, expenseList, isBranchMatch),
                     }));
                     const shortShifts = rowAudits.filter(
-                      (r) => r.shift.status === 'closed' && r.audit.selisih < 0
+                      (r) => r.shift.status === 'closed' && r.audit.selisih < 0 && !r.audit.isAutoClosedUnverified
                     );
                     const totalShort = shortShifts.reduce(
                       (sum, r) => sum + Math.abs(r.audit.selisih),
@@ -1764,7 +1764,8 @@ export default function AdminDashboardPage() {
                           audit.unpaidNoteMatches.length > 0 ||
                           (shift.catatan || '').toLowerCase().includes('kerugian');
                         const selisihVal = audit.selisih;
-                        const isShortCash = shift.status === 'closed' && selisihVal < 0;
+                        const isAutoClosedUnverified = audit.isAutoClosedUnverified;
+                        const isShortCash = shift.status === 'closed' && selisihVal < 0 && !isAutoClosedUnverified;
                         const trxCount = audit.shiftTrx.length || shift.total_transaksi_shift || 0;
 
                         return (
@@ -1846,13 +1847,19 @@ export default function AdminDashboardPage() {
                               <div className="mt-1.5">
                                 {shift.status === 'closed' ? (
                                   <span className={`inline-block px-2 py-0.5 rounded-lg text-[10px] font-black border ${
-                                    selisihVal === 0
+                                    isAutoClosedUnverified
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : selisihVal === 0
                                       ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                       : selisihVal > 0
                                       ? 'bg-blue-50 text-blue-800 border-blue-200'
                                       : 'bg-rose-50 text-rose-800 border-rose-200'
                                   }`}>
-                                    {selisihVal === 0 ? 'PAS Rp 0' : `${selisihVal > 0 ? '+' : ''}${formatRupiah(selisihVal)}`}
+                                    {isAutoClosedUnverified
+                                      ? 'Belum Hitung'
+                                      : selisihVal === 0
+                                      ? 'PAS Rp 0'
+                                      : `${selisihVal > 0 ? '+' : ''}${formatRupiah(selisihVal)}`}
                                   </span>
                                 ) : (
                                   <span className="inline-block px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
@@ -1863,6 +1870,12 @@ export default function AdminDashboardPage() {
                             </td>
 
                             <td className="py-3.5 px-4 space-y-1.5">
+                              {isAutoClosedUnverified && (
+                                <div className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-black mr-1">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span>AUTO-TUTUP SISTEM (BELUM HITUNG FISIK)</span>
+                                </div>
+                              )}
                               {isShortCash && (
                                 <div className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-lg bg-rose-100 border border-rose-300 text-rose-900 text-[10px] font-black mr-1">
                                   <ShieldAlert className="w-3 h-3 shrink-0" />

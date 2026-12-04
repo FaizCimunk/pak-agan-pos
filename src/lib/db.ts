@@ -2087,7 +2087,9 @@ export class PosDatabase {
       hour: '2-digit',
       hour12: false,
     }).format(dateInput);
-    return Number(h) || 0;
+    const parsed = Number(h);
+    if (isNaN(parsed)) return 0;
+    return parsed === 24 ? 0 : parsed;
   }
 
   private isSyntheticAutoShift(shift: { waktu_buka?: string | null; karyawan_id?: string | null }): boolean {
@@ -2097,26 +2099,12 @@ export class PosDatabase {
     return isAutoTimestamp || isAutoKar;
   }
 
+  // Shift kasir tetap aktif sampai kasir sendiri menekan tombol "Tutup Shift" & hitung fisik laci.
+  // Tidak boleh auto-tutup diam-diam saat tengah malam atau lewat 20 jam (mencegah tekor palsu Rp 0).
   private isShiftFromActiveBusinessDay(waktuBukaIso?: string | null): boolean {
     if (!waktuBukaIso) return false;
     const openMs = new Date(waktuBukaIso).getTime();
-    if (isNaN(openMs)) return false;
-
-    const now = new Date();
-    const ageHours = (now.getTime() - openMs) / (1000 * 60 * 60);
-    // Shift lebih dari 20 jam selalu dianggap sisa hari sebelumnya
-    if (ageHours > 20) return false;
-
-    const openWibDate = this.getWibDateString(waktuBukaIso);
-    const nowWibDate = this.getWibDateString(now);
-    const nowWibHour = this.getWibHour(now);
-
-    // Pergantian hari operasional (lewat jam 05:00 WIB): shift kemarin tidak otomatis terbawa ke hari ini
-    if (openWibDate && nowWibDate && openWibDate !== nowWibDate && nowWibHour >= 5) {
-      return false;
-    }
-
-    return true;
+    return !isNaN(openMs);
   }
 
   private async closeStaleShiftSilently(shift: Shift): Promise<void> {
