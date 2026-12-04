@@ -385,3 +385,48 @@ export interface PembayaranFixedCostBulanan {
   dibayar_oleh?: string;
   updated_at?: string;
 }
+
+export interface RekapPenjualanHarian {
+  id: string;
+  tanggal: string; // YYYY-MM-DD (tanggal operasional buka shift)
+  cabang_id: string;
+  jumlah_nota: number;
+  omzet_kotor: number;
+  total_hpp: number;
+  tunai_masuk: number;
+  qris_masuk: number;
+  transfer_masuk: number;
+  shopeefood_masuk: number;
+  gofood_masuk: number;
+  grabfood_masuk: number;
+  kerugian_batal: number;
+  sumber: 'live_snapshot' | 'arsip_90_hari';
+  archived_at?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface DatabaseHealthStats {
+  checkedAt: string;
+  retentionDays: number;
+  cutoffDateWib: string;
+  oldestTransaksiWaktu: string | null;
+  oldestAgeDays: number;
+  expiredTransaksiCount: number;
+  counts: {
+    transaksi: number;
+    transaksi_item: number;
+    shift: number;
+    payroll: number;
+    absensi: number;
+    pengeluaran_kasbon: number;
+    karyawan: number;
+    menu: number;
+    cabang: number;
+    fixed_cost_payments: number;
+    rekap_harian: number;
+  };
+  rekapTableReady: boolean;
+  estimatedDbMb: number;
+  quotaMb: number;
+}

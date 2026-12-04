@@ -32,11 +32,12 @@ import {
   Absensi,
   Shift,
   FixedCostHarianCabang,
-  PembayaranFixedCostBulanan
+  PembayaranFixedCostBulanan,
+  RekapPenjualanHarian
 } from '@/lib/types';
 import { db, isBranchMatch, isAbsensiApproved, isKaryawanMarkedDeleted } from '@/lib/db';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
-import { formatRupiah, formatNominal, parseNominal, formatWaktu, formatTanggalId, generateWhatsAppPayrollSlipLink, formatKaryawanRole, getTodayDateString, toWibDateString, getShiftOperationalDate, getBusinessDateForRecord } from '@/lib/utils';
+import { formatRupiah, formatNominal, parseNominal, formatWaktu, formatTanggalId, generateWhatsAppPayrollSlipLink, formatKaryawanRole, getTodayDateString, toWibDateString, getShiftOperationalDate, getBusinessDateForRecord, getWibMonthQueryRange } from '@/lib/utils';
 
 import { 
   TrendingUp, 
@@ -106,10 +107,13 @@ export default function AdminDashboardPage() {
   const [payrollList, setPayrollList] = useState<Payroll[]>([]);
   const [absensiList, setAbsensiList] = useState<Absensi[]>([]);
   const [shiftList, setShiftList] = useState<Shift[]>([]);
+  const [rekapHarianList, setRekapHarianList] = useState<RekapPenjualanHarian[]>([]);
   const [shiftHistoryDateMode, setShiftHistoryDateMode] = useState<'selected' | 'all'>('selected');
 
   // State Rekap Uang Masuk Bersih Rekening Boss
   const [selectedBossSummaryDate, setSelectedBossSummaryDate] = useState<string>(getTodayDateString());
+  const selectedDateRef = useRef<string>(selectedBossSummaryDate);
+  selectedDateRef.current = selectedBossSummaryDate;
   const [showAdvancedTables, setShowAdvancedTables] = useState<boolean>(false);
 
   const stepBossSummaryDate = (offsetDays: number) => {
@@ -277,8 +281,10 @@ export default function AdminDashboardPage() {
   const isRefreshingRef = useRef(false);
   const queuedRefreshRef = useRef(false);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const salesTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastLoadedMonthRef = useRef<string>('');
 
-  // Load All Master Data (paralel agar menu Approval & Absensi instan tanpa waterfall)
+  // Load All Master Data (tarik transaksi sesuai bulan terpilih tanpa limit 500 + Rekap Harian Abadi)
   const refreshAllData = useCallback(async () => {
     if (isRefreshingRef.current) {
       queuedRefreshRef.current = true;
@@ -286,15 +292,19 @@ export default function AdminDashboardPage() {
     }
     isRefreshingRef.current = true;
     try {
-      const [cabangs, menus, kars, trxs, expenses, payrolls, abs, fcPayments] = await Promise.all([
+      const monthRange = getWibMonthQueryRange(selectedDateRef.current);
+      lastLoadedMonthRef.current = monthRange.monthKey;
+
+      const [cabangs, menus, kars, trxs, expenses, payrolls, abs, fcPayments, rekapRes] = await Promise.all([
         db.getCabangList(),
         db.getMenuList(),
         db.getAllKaryawan(),
-        db.getTransaksiList(),
+        db.getTransaksiList(undefined, { startIso: monthRange.startIso, endIso: monthRange.endIso }),
         db.getPengeluaranList(),
         db.getPayrollList(),
         db.getAbsensiList(),
         db.getFixedCostPayments(),
+        db.getRekapHarianList(),
       ]);
 
       setCabangList(cabangs);
@@ -305,6 +315,7 @@ export default function AdminDashboardPage() {
       setPayrollList(payrolls);
       setAbsensiList(abs);
       setFixedCostPayments(fcPayments);
+      setRekapHarianList(rekapRes.list);
 
       const shifts = await db.getShiftList(undefined, {
         transactions: trxs,
@@ -324,53 +335,96 @@ export default function AdminDashboardPage() {
     }
   }, []);
 
+  // Refresh ringan khusus Penjualan, Shift & Belanja saat Realtime transaksi masuk (hemat egress 10 cabang)
+  const refreshSalesAndShiftData = useCallback(async () => {
+    if (isRefreshingRef.current) return;
+    try {
+      const monthRange = getWibMonthQueryRange(selectedDateRef.current);
+      lastLoadedMonthRef.current = monthRange.monthKey;
+
+      const [trxs, expenses, rekapRes] = await Promise.all([
+        db.getTransaksiList(undefined, { startIso: monthRange.startIso, endIso: monthRange.endIso }),
+        db.getPengeluaranList(),
+        db.getRekapHarianList(),
+      ]);
+
+      setTransaksiList(trxs);
+      setExpenseList(expenses);
+      setRekapHarianList(rekapRes.list);
+
+      const shifts = await db.getShiftList(undefined, {
+        transactions: trxs,
+        expenses,
+      });
+      setShiftList(shifts);
+    } catch (err) {
+      console.warn('refreshSalesAndShiftData error:', err);
+    }
+  }, []);
+
+  // Saat Boss berpindah bulan pada pemilih tanggal, otomatis muat transaksi utuh bulan tersebut
+  const selectedMonthKey = selectedBossSummaryDate.slice(0, 7);
+  useEffect(() => {
+    if (lastLoadedMonthRef.current && lastLoadedMonthRef.current !== selectedMonthKey) {
+      refreshSalesAndShiftData();
+    }
+  }, [selectedMonthKey, refreshSalesAndShiftData]);
+
   useEffect(() => {
     refreshAllData();
 
-    const scheduleRefresh = () => {
+    const scheduleFullRefresh = () => {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = setTimeout(() => {
         refreshAllData();
-      }, 150);
+      }, 1500);
     };
 
-    const handleUpdate = () => scheduleRefresh();
+    const scheduleSalesRefresh = () => {
+      if (salesTimerRef.current) clearTimeout(salesTimerRef.current);
+      salesTimerRef.current = setTimeout(() => {
+        refreshSalesAndShiftData();
+      }, 1500);
+    };
+
+    const handleUpdate = () => scheduleFullRefresh();
     window.addEventListener('pak_agan_db_updated', handleUpdate);
     window.addEventListener('storage', handleUpdate);
 
-    // 1. Supabase Realtime live sync channel (antar perangkat tablet kasir & laptop boss)
+    // 1. Supabase Realtime live sync channel (dipisah jalur ringan vs jalur master agar hemat kuota 10 cabang)
     let channel: any = null;
     if (isSupabaseConfigured && supabase) {
       channel = supabase
         .channel('admin_live_feed')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'transaksi' }, scheduleRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'pengeluaran_kasbon' }, scheduleRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'absensi' }, scheduleRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'shift' }, scheduleRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'menu' }, scheduleRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'tabungan_karyawan_log' }, scheduleRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'karyawan' }, scheduleRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'transaksi' }, scheduleSalesRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'pengeluaran_kasbon' }, scheduleSalesRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'shift' }, scheduleSalesRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'absensi' }, scheduleFullRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'menu' }, scheduleFullRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'tabungan_karyawan_log' }, scheduleFullRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'karyawan' }, scheduleFullRefresh)
         .subscribe();
     }
 
-    // 2. Polling cadangan setiap 15 detik agar data transaksi live selalu segar (kecuali jika ada modal terbuka)
+    // 2. Polling cadangan hemat kuota (90 detik) karena Realtime sudah push instan
     const pollInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.querySelector('.fixed.inset-0.z-50')) {
         return; // Jangan refresh saat pengguna sedang mengisi form modal
       }
-      refreshAllData();
-    }, 15000);
+      refreshSalesAndShiftData();
+    }, 90000);
 
     return () => {
       window.removeEventListener('pak_agan_db_updated', handleUpdate);
       window.removeEventListener('storage', handleUpdate);
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      if (salesTimerRef.current) clearTimeout(salesTimerRef.current);
       clearInterval(pollInterval);
       if (channel && supabase) {
         supabase.removeChannel(channel);
       }
     };
-  }, [refreshAllData]);
+  }, [refreshAllData, refreshSalesAndShiftData]);
 
   // Filtered Transaksi
   const filteredTransaksi = useMemo(() => {
@@ -772,6 +826,15 @@ export default function AdminDashboardPage() {
         });
       });
 
+      // Fallback Rekap Harian Abadi (jika struk > 90 hari sudah diarsipkan agar Omzet & HPP tidak pernah jadi Rp 0)
+      const archivedRec = rekapHarianList.find(
+        r => r.tanggal === targetDate && isBranchMatch(r.cabang_id, cabang.id)
+      );
+      if (branchTrx.length === 0 && archivedRec) {
+        omzetKotor = archivedRec.omzet_kotor || 0;
+        totalHppBahan = archivedRec.total_hpp || 0;
+      }
+
       // 4. Belanja Operasional Toko Laci Approved (mengikuti tanggal BUKA kasir shift, walau tutup jam 1-2 malam atau telat di-ACC)
       const branchBelanja = expenseList.filter(e => 
         isBranchMatch(e.cabang_id, cabang.id) && 
@@ -812,7 +875,9 @@ export default function AdminDashboardPage() {
           if (!match) return sum;
           return sum + (parseInt(match[1].replace(/[^0-9]/g, ''), 10) || 0);
         }, 0);
-      const totalKerugianTutupBuku = branchLossTrx.length > 0 ? lossFromCancelledTrx : lossFromShiftNotes;
+      const lossFromArchived = branchLossTrx.length === 0 ? (archivedRec?.kerugian_batal || 0) : 0;
+      const totalKerugianTutupBuku =
+        branchLossTrx.length > 0 ? lossFromCancelledTrx : (lossFromShiftNotes || lossFromArchived);
 
       // Total Potongan Harian = Fixed Cost Efektif + Gaji Karyawan + HPP Bahan + Belanja Laci Toko + Kerugian Tutup Buku
       const totalPotongan = effectiveFixedCost + totalGajiKaryawan + totalHppBahan + totalBelanjaLaci + totalKerugianTutupBuku;
@@ -876,7 +941,7 @@ export default function AdminDashboardPage() {
       totalPotongan10Toko,
       totalBersihBoss10Toko,
     };
-  }, [cabangList, menuList, absensiList, transaksiList, expenseList, selectedBossSummaryDate, karyawanList, upahDeductionMode, fixedCostPayments, fixedCostDeductionMode, shiftList]);
+  }, [cabangList, menuList, absensiList, transaksiList, expenseList, selectedBossSummaryDate, karyawanList, upahDeductionMode, fixedCostPayments, fixedCostDeductionMode, shiftList, rekapHarianList]);
 
   // --------------------------------------------------------------------------
   // EXECUTIVE SUMMARY HARIAN (KONSOLIDASI 10 CABANG ATAU PER CABANG PILIHAN)
@@ -1019,11 +1084,31 @@ export default function AdminDashboardPage() {
       }
     });
 
+    let totalCount = dayTrx.length;
+    if (dayTrx.length === 0) {
+      const archivedRows = rekapHarianList.filter(
+        r =>
+          r.tanggal === targetDate &&
+          (selectedCabangId === 'all' || isBranchMatch(r.cabang_id, selectedCabangId))
+      );
+      if (archivedRows.length > 0) {
+        archivedRows.forEach(r => {
+          tunaiTotal += Number(r.tunai_masuk || 0);
+          qrisTotal += Number(r.qris_masuk || 0);
+          transferTotal += Number(r.transfer_masuk || 0);
+          shopeeTotal += Number(r.shopeefood_masuk || 0);
+          gofoodTotal += Number(r.gofood_masuk || 0);
+          grabfoodTotal += Number(r.grabfood_masuk || 0);
+          totalCount += Number(r.jumlah_nota || 0);
+        });
+      }
+    }
+
     const totalChannel = tunaiTotal + qrisTotal + transferTotal + shopeeTotal + gofoodTotal + grabfoodTotal;
 
     return {
       targetDate,
-      count: dayTrx.length,
+      count: totalCount,
       tunaiTotal,
       qrisTotal,
       transferTotal,
@@ -1032,7 +1117,7 @@ export default function AdminDashboardPage() {
       grabfoodTotal,
       totalChannel,
     };
-  }, [transaksiList, selectedBossSummaryDate, selectedCabangId, shiftList]);
+  }, [transaksiList, selectedBossSummaryDate, selectedCabangId, shiftList, rekapHarianList]);
 
   // Redirect to login if not authenticated
   if (!isAuthenticated) {

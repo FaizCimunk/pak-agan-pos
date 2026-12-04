@@ -50,6 +50,29 @@ export function getTodayDateString(d: Date = new Date()): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+// Tanggal awal & akhir bulan dalam ISO UTC dengan padding +/-2 hari agar shift lintas tengah malam tetap tertangkap utuh
+export function getWibMonthQueryRange(dateYmd: string): {
+  monthKey: string;
+  startIso: string;
+  endIso: string;
+} {
+  const safe = /^\d{4}-\d{2}-\d{2}$/.test((dateYmd || '').trim())
+    ? dateYmd.trim()
+    : getTodayDateString();
+  const [yStr, mStr] = safe.split('-');
+  const year = Number(yStr) || new Date().getFullYear();
+  const month = Number(mStr) || new Date().getMonth() + 1;
+  const monthStart = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0));
+  const nextMonthStart = new Date(Date.UTC(year, month, 1, 0, 0, 0));
+  const startUtcMs = monthStart.getTime() - 2 * 24 * 60 * 60 * 1000 - 7 * 60 * 60 * 1000;
+  const endUtcMs = nextMonthStart.getTime() + 2 * 24 * 60 * 60 * 1000 - 7 * 60 * 60 * 1000;
+  return {
+    monthKey: `${year}-${String(month).padStart(2, '0')}`,
+    startIso: new Date(startUtcMs).toISOString(),
+    endIso: new Date(endUtcMs).toISOString(),
+  };
+}
+
 // Konversi tanggal/timestamp ISO apa pun ke tanggal YYYY-MM-DD zona waktu WIB (Asia/Jakarta)
 export function toWibDateString(dateInput?: string | Date | null): string {
   if (!dateInput) return '';

@@ -28,11 +28,18 @@ import {
   Activity,
   Zap,
   MapPin,
-  Clock
+  Clock,
+  Database,
+  HardDrive,
+  Download,
+  Copy,
+  Check,
+  Trash2,
+  Shield
 } from 'lucide-react';
 import { db, isBranchMatch } from '@/lib/db';
-import { Cabang, Karyawan } from '@/lib/types';
-import { formatRupiah } from '@/lib/utils';
+import { Cabang, Karyawan, DatabaseHealthStats } from '@/lib/types';
+import { formatRupiah, formatTanggalId, toWibDateString } from '@/lib/utils';
 
 export default function MasterDashboardPage() {
   const router = useRouter();
@@ -61,6 +68,14 @@ export default function MasterDashboardPage() {
   const [editKasirUsername, setEditKasirUsername] = useState<string>('');
   const [editKasirPassword, setEditKasirPassword] = useState<string>('');
   const [savingCabang, setSavingCabang] = useState<boolean>(false);
+
+  // Monitor Kapasitas & Retensi 90 Hari (3 Bulan) Khusus Struk
+  const [dbHealth, setDbHealth] = useState<DatabaseHealthStats | null>(null);
+  const [loadingHealth, setLoadingHealth] = useState<boolean>(false);
+  const [archivingAction, setArchivingAction] = useState<boolean>(false);
+  const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
+  const [showSqlAutoPanel, setShowSqlAutoPanel] = useState<boolean>(false);
+  const [copiedSql, setCopiedSql] = useState<boolean>(false);
 
   // Security Audit Logs
   const [auditLogs, setAuditLogs] = useState<{
@@ -113,12 +128,15 @@ export default function MasterDashboardPage() {
 
   const loadInitialData = async () => {
     try {
-      const [karyawans, cabangs] = await Promise.all([
+      setLoadingHealth(true);
+      const [karyawans, cabangs, healthStats] = await Promise.all([
         db.getAllKaryawan(),
         db.getAllCabang(),
+        db.getDatabaseHealthStats(90),
       ]);
 
       setCabangList(cabangs);
+      setDbHealth(healthStats);
 
       const owner = karyawans.find(k => k.role === 'owner' || k.username === 'pakagan');
       if (owner) {
@@ -130,8 +148,172 @@ export default function MasterDashboardPage() {
       }
     } catch (e) {
       console.warn('Gagal memuat data master dashboard:', e);
+    } finally {
+      setLoadingHealth(false);
     }
   };
+
+  const handleLockRekapSnapshot = async () => {
+    setArchivingAction(true);
+    setArchiveNotice(null);
+    try {
+      const res = await db.syncRekapHarianSnapshot({ source: 'live_snapshot' });
+      const refreshedHealth = await db.getDatabaseHealthStats(90);
+      setDbHealth(refreshedHealth);
+      if (res.cloudTableReady) {
+        setArchiveNotice(`Berhasil mengunci ${res.savedCount} baris Rekap Harian Abadi ke Supabase & lokal (Omzet & HPP terlindungi).`);
+      } else {
+        setArchiveNotice(`Tersimpan ${res.savedCount} rekap di cache lokal. Jalankan skrip SQL di bawah 1x di Supabase agar tersinkron ke cloud.`);
+      }
+    } catch (err: any) {
+      setArchiveNotice(`Gagal mengunci rekap harian: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setArchivingAction(false);
+    }
+  };
+
+  const handleBackupAndArchive90d = async (withDelete: boolean) => {
+    if (withDelete) {
+      const ok = window.confirm(
+        'KONFIRMASI ARSIP & PEMBERSIHAN STRUK > 90 HARI (3 BULAN):\n\n' +
+        '1. Sistem akan MENGUNCI Rekap Harian Abadi (Omzet, HPP, Channel) terlebih dahulu.\n' +
+        '2. File backup JSON lengkap struk lama otomatis terunduh ke perangkat ini.\n' +
+        '3. HANYA detail transaksi & item > 90 hari yang dibersihkan.\n' +
+        '4. Gaji (payroll), Fixed Cost, Karyawan, Absensi, Kasbon, Menu, Cabang & Shift 100% AMAN.\n\nLanjutkan?'
+      );
+      if (!ok) return;
+    }
+
+    setArchivingAction(true);
+    setArchiveNotice(null);
+    try {
+      const res = await db.exportAndArchiveOldReceipts({
+        retentionDays: 90,
+        deleteAfterArchive: withDelete,
+      });
+
+      const blob = new Blob([JSON.stringify(res.backupPayload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `backup-struk-pakagan-sebelum-${res.cutoffDateWib}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      const refreshedHealth = await db.getDatabaseHealthStats(90);
+      setDbHealth(refreshedHealth);
+
+      if (res.transaksiCount === 0) {
+        setArchiveNotice(`Belum ada struk lebih tua dari 90 hari (sebelum ${formatTanggalId(res.cutoffDateWib)}). File rekap kosong/verifikasi tetap tersimpan.`);
+      } else if (withDelete) {
+        setArchiveNotice(`Sukses! ${res.rekapSavedCount} rekap dikunci, ${res.transaksiCount} struk lama dibackup ke JSON, & ${res.deletedTransaksiCount} struk > 90 hari dibersihkan.`);
+      } else {
+        setArchiveNotice(`Backup selesai: ${res.transaksiCount} struk (> 90 hari) terunduh ke JSON dan ${res.rekapSavedCount} Rekap Harian Abadi dikunci (tanpa menghapus data DB).`);
+      }
+    } catch (err: any) {
+      setArchiveNotice(`Gagal memproses arsip struk: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setArchivingAction(false);
+    }
+  };
+
+  const AUTO_RETENTION_SQL = `-- 1. Buat Tabel Rekap Penjualan Harian Abadi + Fungsi Auto-Arsip 90 Hari
+-- Jalankan 1x di Supabase Dashboard -> SQL Editor (aman dijalankan ulang / idempotent)
+
+CREATE TABLE IF NOT EXISTS rekap_penjualan_harian (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tanggal DATE NOT NULL,
+    cabang_id UUID NOT NULL REFERENCES cabang(id) ON DELETE CASCADE,
+    jumlah_nota INT NOT NULL DEFAULT 0,
+    omzet_kotor NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    total_hpp NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    tunai_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    qris_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    transfer_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    shopeefood_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    gofood_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    grabfood_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    kerugian_batal NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    sumber VARCHAR(30) NOT NULL DEFAULT 'live_snapshot',
+    archived_at TIMESTAMPTZ DEFAULT NOW(),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (tanggal, cabang_id)
+);
+
+ALTER TABLE rekap_penjualan_harian ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Public access rekap_penjualan_harian" ON rekap_penjualan_harian;
+CREATE POLICY "Public access rekap_penjualan_harian" ON rekap_penjualan_harian FOR ALL USING (true) WITH CHECK (true);
+
+CREATE OR REPLACE FUNCTION archive_and_cleanup_receipts_90d(retention_days INT DEFAULT 90)
+RETURNS TABLE(archived_days INT, deleted_receipts INT)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    cutoff_ts TIMESTAMPTZ := NOW() - make_interval(days => retention_days);
+    v_archived INT := 0;
+    v_deleted INT := 0;
+BEGIN
+    WITH target_trx AS (
+        SELECT t.id, t.cabang_id, t.total, t.metode_bayar, t.status,
+               COALESCE((s.waktu_buka AT TIME ZONE 'Asia/Jakarta')::date, ((t.waktu AT TIME ZONE 'Asia/Jakarta') - INTERVAL '5 hours')::date) AS op_date
+        FROM transaksi t
+        LEFT JOIN shift s ON s.id = t.shift_id
+        WHERE t.waktu < cutoff_ts
+    ),
+    hpp_per_trx AS (
+        SELECT ti.transaksi_id,
+               SUM(COALESCE(NULLIF(ti.subtotal_hpp, 0), COALESCE(NULLIF(ti.hpp, 0), NULLIF(m.hpp, 0), ROUND(ti.harga * 0.32), 4000) * ti.qty)) AS trx_hpp
+        FROM transaksi_item ti
+        JOIN target_trx tt ON tt.id = ti.transaksi_id
+        LEFT JOIN menu m ON m.id = ti.menu_id
+        GROUP BY ti.transaksi_id
+    ),
+    agg AS (
+        SELECT tt.op_date AS tanggal, tt.cabang_id,
+               COUNT(*) FILTER (WHERE tt.status = 'completed')::INT AS jumlah_nota,
+               COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed'), 0) AS omzet_kotor,
+               COALESCE(SUM(COALESCE(h.trx_hpp, 0)) FILTER (WHERE tt.status = 'completed'), 0) AS total_hpp,
+               COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND LOWER(tt.metode_bayar) IN ('tunai','cash')), 0) AS tunai_masuk,
+               COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND LOWER(tt.metode_bayar) = 'qris'), 0) AS qris_masuk,
+               COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND LOWER(tt.metode_bayar) IN ('transfer','tf','bank')), 0) AS transfer_masuk,
+               COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND LOWER(tt.metode_bayar) LIKE '%shopee%'), 0) AS shopeefood_masuk,
+               COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND (LOWER(tt.metode_bayar) LIKE '%gofood%' OR LOWER(tt.metode_bayar) LIKE '%gopay%')), 0) AS gofood_masuk,
+               COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND (LOWER(tt.metode_bayar) LIKE '%grab%' OR LOWER(tt.metode_bayar) LIKE '%ovo%')), 0) AS grabfood_masuk,
+               COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'cancelled'), 0) AS kerugian_batal
+        FROM target_trx tt
+        LEFT JOIN hpp_per_trx h ON h.transaksi_id = tt.id
+        GROUP BY tt.op_date, tt.cabang_id
+    )
+    INSERT INTO rekap_penjualan_harian (tanggal, cabang_id, jumlah_nota, omzet_kotor, total_hpp, tunai_masuk, qris_masuk, transfer_masuk, shopeefood_masuk, gofood_masuk, grabfood_masuk, kerugian_batal, sumber, archived_at, updated_at)
+    SELECT tanggal, cabang_id, jumlah_nota, omzet_kotor, total_hpp, tunai_masuk, qris_masuk, transfer_masuk, shopeefood_masuk, gofood_masuk, grabfood_masuk, kerugian_batal, 'arsip_90_hari', NOW(), NOW()
+    FROM agg
+    ON CONFLICT (tanggal, cabang_id) DO UPDATE SET
+        jumlah_nota = GREATEST(rekap_penjualan_harian.jumlah_nota, EXCLUDED.jumlah_nota),
+        omzet_kotor = GREATEST(rekap_penjualan_harian.omzet_kotor, EXCLUDED.omzet_kotor),
+        total_hpp = GREATEST(rekap_penjualan_harian.total_hpp, EXCLUDED.total_hpp),
+        tunai_masuk = GREATEST(rekap_penjualan_harian.tunai_masuk, EXCLUDED.tunai_masuk),
+        qris_masuk = GREATEST(rekap_penjualan_harian.qris_masuk, EXCLUDED.qris_masuk),
+        transfer_masuk = GREATEST(rekap_penjualan_harian.transfer_masuk, EXCLUDED.transfer_masuk),
+        shopeefood_masuk = GREATEST(rekap_penjualan_harian.shopeefood_masuk, EXCLUDED.shopeefood_masuk),
+        gofood_masuk = GREATEST(rekap_penjualan_harian.gofood_masuk, EXCLUDED.gofood_masuk),
+        grabfood_masuk = GREATEST(rekap_penjualan_harian.grabfood_masuk, EXCLUDED.grabfood_masuk),
+        kerugian_batal = GREATEST(rekap_penjualan_harian.kerugian_batal, EXCLUDED.kerugian_batal),
+        sumber = 'arsip_90_hari', archived_at = NOW(), updated_at = NOW();
+
+    GET DIAGNOSTICS v_archived = ROW_COUNT;
+    DELETE FROM transaksi_item WHERE transaksi_id IN (SELECT id FROM transaksi WHERE waktu < cutoff_ts);
+    DELETE FROM transaksi WHERE waktu < cutoff_ts;
+    GET DIAGNOSTICS v_deleted = ROW_COUNT;
+    RETURN QUERY SELECT v_archived, v_deleted;
+END;
+$$;
+
+-- 2. Aktifkan Jadwal Otomatis Mingguan (Setiap Minggu 04:00 WIB = 21:00 UTC Sabtu)
+CREATE EXTENSION IF NOT EXISTS pg_cron;
+SELECT cron.schedule('pakagan-auto-archive-90d', '0 21 * * 6', $$SELECT archive_and_cleanup_receipts_90d(90);$$);`;
 
   const handleSaveOwnerProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -574,6 +756,190 @@ export default function MasterDashboardPage() {
               </button>
             </div>
           </form>
+        </div>
+
+        {/* 4. MONITOR KAPASITAS DB, REKAP ABADI & RETENSI STRUK 90 HARI (3 BULAN) */}
+        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 sm:p-7 backdrop-blur-xl shadow-2xl space-y-5">
+          <div className="border-b border-slate-800 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 flex items-center justify-center">
+                  <Database className="w-4 h-4" />
+                </span>
+                <h3 className="text-base sm:text-lg font-bold text-white font-mono">
+                  Monitor Kapasitas &amp; Arsip Struk Otomatis (Per 3 Bulan / 90 Hari)
+                </h3>
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                Memantau batas database Supabase (500 MB), mengunci Rekap Harian Abadi, &amp; menyiapkan retensi 90 hari khusus struk — Gaji, Fixed Cost, Karyawan, Menu &amp; Shift 100% dilindungi.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={loadInitialData}
+              disabled={loadingHealth}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-mono font-bold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-center"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingHealth ? 'animate-spin' : ''}`} />
+              <span>Segarkan Monitor</span>
+            </button>
+          </div>
+
+          {dbHealth && (
+            <>
+              {/* Alert Banner Status Otomatis */}
+              <div className={`p-4 rounded-2xl border font-mono text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                dbHealth.expiredTransaksiCount > 0 || dbHealth.estimatedDbMb >= 300
+                  ? 'bg-amber-950/60 border-amber-500/50 text-amber-200'
+                  : 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+              }`}>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 font-black">
+                    {dbHealth.expiredTransaksiCount > 0 || dbHealth.estimatedDbMb >= 300 ? (
+                      <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    )}
+                    <span>
+                      {dbHealth.expiredTransaksiCount > 0
+                        ? `PERINGATAN ARSIP: Ada ${dbHealth.expiredTransaksiCount.toLocaleString('id-ID')} struk > 90 hari (sebelum ${formatTanggalId(dbHealth.cutoffDateWib)})`
+                        : `STATUS SEHAT: Belum ada struk > 90 hari (Tertua: ${dbHealth.oldestTransaksiWaktu ? `${formatTanggalId(toWibDateString(dbHealth.oldestTransaksiWaktu))} • ${dbHealth.oldestAgeDays} hari` : 'Belum ada data'})`}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    Pemakaian DB diperkirakan <strong className="text-white">{dbHealth.estimatedDbMb} MB</strong> dari kuota <strong className="text-white">{dbHealth.quotaMb} MB</strong> ({Math.min(100, Number(((dbHealth.estimatedDbMb / dbHealth.quotaMb) * 100).toFixed(1)))}%). Keep-Alive 3 harian aktif di GitHub Actions.
+                  </p>
+                  {!dbHealth.rekapTableReady && (
+                    <p className="text-[11px] text-amber-300">
+                      ⚠️ Tabel cloud <code className="bg-slate-950 px-1.5 py-0.5 rounded">rekap_penjualan_harian</code> belum dibuat di Supabase — jalankan skrip SQL di bawah 1x agar rekap abadi &amp; auto-clean 90 hari jalan di server.
+                    </p>
+                  )}
+                </div>
+
+                <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase shrink-0 border ${
+                  dbHealth.rekapTableReady
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                }`}>
+                  {dbHealth.rekapTableReady ? 'Cloud Rekap Siap' : 'Perlu Setup SQL 1x'}
+                </span>
+              </div>
+
+              {/* Grid Statistik Baris Real-Time */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono">
+                <div className="p-3.5 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-1">
+                  <div className="text-[10px] uppercase text-slate-400">Total Struk (transaksi)</div>
+                  <div className="text-lg font-black text-cyan-300">{dbHealth.counts.transaksi.toLocaleString('id-ID')}</div>
+                  <div className="text-[10px] text-slate-500">{dbHealth.counts.transaksi_item.toLocaleString('id-ID')} item menu</div>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-1">
+                  <div className="text-[10px] uppercase text-slate-400">Rekap Abadi &amp; Shift</div>
+                  <div className="text-lg font-black text-emerald-300">{dbHealth.counts.rekap_harian.toLocaleString('id-ID')} / {dbHealth.counts.shift.toLocaleString('id-ID')}</div>
+                  <div className="text-[10px] text-slate-500">Omzet &amp; HPP terkunci</div>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-1">
+                  <div className="text-[10px] uppercase text-slate-400">Data Permanen Dilindungi</div>
+                  <div className="text-lg font-black text-amber-300">{(dbHealth.counts.payroll + dbHealth.counts.fixed_cost_payments).toLocaleString('id-ID')}</div>
+                  <div className="text-[10px] text-slate-500">Gaji ({dbHealth.counts.payroll}) &bull; Fixed Cost ({dbHealth.counts.fixed_cost_payments})</div>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-1">
+                  <div className="text-[10px] uppercase text-slate-400">Master &amp; Operasional</div>
+                  <div className="text-lg font-black text-white">{dbHealth.counts.menu} Menu</div>
+                  <div className="text-[10px] text-slate-500">{dbHealth.counts.karyawan} Staf &bull; {dbHealth.counts.absensi} Absensi</div>
+                </div>
+              </div>
+
+              {/* Jaminan Data Permanen */}
+              <div className="p-3 rounded-2xl bg-slate-950/60 border border-slate-800/80 flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-300">
+                <span className="inline-flex items-center gap-1 font-bold text-emerald-400 mr-1">
+                  <Shield className="w-3.5 h-3.5" />
+                  100% PERMANEN (TIDAK PERNAH DIHAPUS):
+                </span>
+                {['Gaji / Payroll', 'Fixed Cost', 'Karyawan & Dompet', 'Absensi', 'Menu & Resep', 'Cabang', 'Belanja / Kasbon', 'Riwayat Shift'].map(lbl => (
+                  <span key={lbl} className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-300">
+                    {lbl}
+                  </span>
+                ))}
+              </div>
+            </>
+          )}
+
+          {archiveNotice && (
+            <div className="p-3.5 rounded-2xl bg-cyan-950/60 border border-cyan-500/40 text-cyan-200 text-xs font-mono">
+              {archiveNotice}
+            </div>
+          )}
+
+          {/* Tombol Aksi Backup & Auto-SQL */}
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={handleLockRekapSnapshot}
+              disabled={archivingAction}
+              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-slate-950 font-mono font-black text-xs inline-flex items-center gap-2 cursor-pointer"
+            >
+              <HardDrive className="w-4 h-4" />
+              <span>Kunci Rekap Harian Abadi</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleBackupAndArchive90d(false)}
+              disabled={archivingAction}
+              className="px-4 py-2.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-50 text-cyan-300 border border-cyan-500/40 font-mono font-bold text-xs inline-flex items-center gap-2 cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Backup JSON Struk &gt; 90 Hari</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleBackupAndArchive90d(true)}
+              disabled={archivingAction || !dbHealth || dbHealth.expiredTransaksiCount === 0}
+              className="px-4 py-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-40 text-rose-300 border border-rose-500/40 font-mono font-bold text-xs inline-flex items-center gap-2 cursor-pointer"
+              title="Unduh backup JSON dulu lalu bersihkan hanya struk > 90 hari"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Backup + Bersihkan (&gt; 90 Hari)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSqlAutoPanel(!showSqlAutoPanel)}
+              className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 font-mono font-bold text-xs inline-flex items-center gap-2 cursor-pointer ml-auto"
+            >
+              <Terminal className="w-4 h-4" />
+              <span>{showSqlAutoPanel ? 'Tutup Skrip SQL Otomatis' : 'Skrip SQL Otomatis 90 Hari (pg_cron)'}</span>
+            </button>
+          </div>
+
+          {showSqlAutoPanel && (
+            <div className="p-4 rounded-2xl bg-slate-950 border border-slate-700 space-y-3 font-mono text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-amber-300 font-bold">
+                  Salin &amp; jalankan 1x di Supabase Dashboard → SQL Editor agar arsip &amp; pembersihan struk &gt; 90 hari berjalan otomatis tiap minggu jam 04:00 WIB:
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(AUTO_RETENTION_SQL);
+                      setCopiedSql(true);
+                      setTimeout(() => setCopiedSql(false), 2500);
+                    } catch {}
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-black text-[11px] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  {copiedSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedSql ? 'Tersalin!' : 'Salin SQL'}</span>
+                </button>
+              </div>
+              <pre className="p-3 rounded-xl bg-black/70 border border-slate-800 text-[10px] text-slate-300 overflow-x-auto max-h-64">
+                {AUTO_RETENTION_SQL}
+              </pre>
+            </div>
+          )}
         </div>
 
         {/* 5. TABEL KREDENSIAL KASIR 10 CABANG */}

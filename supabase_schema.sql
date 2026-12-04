@@ -369,6 +369,30 @@ ALTER TABLE kiriman_bahan_pusat ENABLE ROW LEVEL SECURITY;
 ALTER TABLE absensi_bahan_harian ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pembayaran_fixed_cost_bulanan ENABLE ROW LEVEL SECURITY;
 
+-- TABEL: rekap_penjualan_harian (Rekap Abadi Omzet, Channel & HPP sebelum arsip struk 90 hari)
+CREATE TABLE IF NOT EXISTS rekap_penjualan_harian (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tanggal DATE NOT NULL,
+    cabang_id UUID NOT NULL REFERENCES cabang(id) ON DELETE CASCADE,
+    jumlah_nota INT NOT NULL DEFAULT 0,
+    omzet_kotor NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    total_hpp NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    tunai_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    qris_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    transfer_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    shopeefood_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    gofood_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    grabfood_masuk NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    kerugian_batal NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    sumber VARCHAR(30) NOT NULL DEFAULT 'live_snapshot',
+    archived_at TIMESTAMPTZ DEFAULT NOW(),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (tanggal, cabang_id)
+);
+
+ALTER TABLE rekap_penjualan_harian ENABLE ROW LEVEL SECURITY;
+
 -- Buat Policy Terbuka (Public Full Access via Anon Key)
 DO $$
 DECLARE
@@ -382,13 +406,109 @@ BEGIN
             'cabang', 'karyawan', 'tabungan_karyawan_log', 'absensi', 
             'kategori_menu', 'menu', 'shift', 'transaksi', 'transaksi_item', 
             'pengeluaran_kasbon', 'payroll', 'bahan_baku', 'kiriman_bahan_pusat', 
-            'absensi_bahan_harian', 'pembayaran_fixed_cost_bulanan'
+            'absensi_bahan_harian', 'pembayaran_fixed_cost_bulanan',
+            'rekap_penjualan_harian'
           )
     LOOP
         EXECUTE format('DROP POLICY IF EXISTS "Public access %I" ON %I;', t, t);
         EXECUTE format('CREATE POLICY "Public access %I" ON %I FOR ALL USING (true) WITH CHECK (true);', t, t);
     END LOOP;
 END $$;
+
+-- Fungsi Otomatis Arsip Rekap Harian Abadi & Bersih Struk > 90 Hari (HANYA transaksi & transaksi_item)
+-- 100% TIDAK menyentuh payroll (gaji), fixed cost, karyawan, absensi, tabungan, menu, cabang, atau shift.
+CREATE OR REPLACE FUNCTION archive_and_cleanup_receipts_90d(retention_days INT DEFAULT 90)
+RETURNS TABLE(archived_days INT, deleted_receipts INT)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    cutoff_ts TIMESTAMPTZ := NOW() - make_interval(days => retention_days);
+    v_archived INT := 0;
+    v_deleted INT := 0;
+BEGIN
+    -- 1. Kunci Rekap Harian Abadi per Tanggal Buka Shift & Cabang sebelum menghapus struk lama
+    WITH target_trx AS (
+        SELECT
+            t.id,
+            t.cabang_id,
+            t.total,
+            t.metode_bayar,
+            t.status,
+            COALESCE(
+                (s.waktu_buka AT TIME ZONE 'Asia/Jakarta')::date,
+                ((t.waktu AT TIME ZONE 'Asia/Jakarta') - INTERVAL '5 hours')::date
+            ) AS op_date
+        FROM transaksi t
+        LEFT JOIN shift s ON s.id = t.shift_id
+        WHERE t.waktu < cutoff_ts
+    ),
+    hpp_per_trx AS (
+        SELECT
+            ti.transaksi_id,
+            SUM(
+                COALESCE(
+                    NULLIF(ti.subtotal_hpp, 0),
+                    COALESCE(NULLIF(ti.hpp, 0), NULLIF(m.hpp, 0), ROUND(ti.harga * 0.32), 4000) * ti.qty
+                )
+            ) AS trx_hpp
+        FROM transaksi_item ti
+        JOIN target_trx tt ON tt.id = ti.transaksi_id
+        LEFT JOIN menu m ON m.id = ti.menu_id
+        GROUP BY ti.transaksi_id
+    ),
+    agg AS (
+        SELECT
+            tt.op_date AS tanggal,
+            tt.cabang_id,
+            COUNT(*) FILTER (WHERE tt.status = 'completed')::INT AS jumlah_nota,
+            COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed'), 0) AS omzet_kotor,
+            COALESCE(SUM(COALESCE(h.trx_hpp, 0)) FILTER (WHERE tt.status = 'completed'), 0) AS total_hpp,
+            COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND LOWER(tt.metode_bayar) IN ('tunai','cash')), 0) AS tunai_masuk,
+            COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND LOWER(tt.metode_bayar) = 'qris'), 0) AS qris_masuk,
+            COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND LOWER(tt.metode_bayar) IN ('transfer','tf','bank')), 0) AS transfer_masuk,
+            COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND LOWER(tt.metode_bayar) LIKE '%shopee%'), 0) AS shopeefood_masuk,
+            COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND (LOWER(tt.metode_bayar) LIKE '%gofood%' OR LOWER(tt.metode_bayar) LIKE '%gopay%')), 0) AS gofood_masuk,
+            COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'completed' AND (LOWER(tt.metode_bayar) LIKE '%grab%' OR LOWER(tt.metode_bayar) LIKE '%ovo%')), 0) AS grabfood_masuk,
+            COALESCE(SUM(tt.total) FILTER (WHERE tt.status = 'cancelled'), 0) AS kerugian_batal
+        FROM target_trx tt
+        LEFT JOIN hpp_per_trx h ON h.transaksi_id = tt.id
+        GROUP BY tt.op_date, tt.cabang_id
+    )
+    INSERT INTO rekap_penjualan_harian (
+        tanggal, cabang_id, jumlah_nota, omzet_kotor, total_hpp,
+        tunai_masuk, qris_masuk, transfer_masuk, shopeefood_masuk, gofood_masuk, grabfood_masuk,
+        kerugian_batal, sumber, archived_at, updated_at
+    )
+    SELECT
+        tanggal, cabang_id, jumlah_nota, omzet_kotor, total_hpp,
+        tunai_masuk, qris_masuk, transfer_masuk, shopeefood_masuk, gofood_masuk, grabfood_masuk,
+        kerugian_batal, 'arsip_90_hari', NOW(), NOW()
+    FROM agg
+    ON CONFLICT (tanggal, cabang_id) DO UPDATE SET
+        jumlah_nota = GREATEST(rekap_penjualan_harian.jumlah_nota, EXCLUDED.jumlah_nota),
+        omzet_kotor = GREATEST(rekap_penjualan_harian.omzet_kotor, EXCLUDED.omzet_kotor),
+        total_hpp = GREATEST(rekap_penjualan_harian.total_hpp, EXCLUDED.total_hpp),
+        tunai_masuk = GREATEST(rekap_penjualan_harian.tunai_masuk, EXCLUDED.tunai_masuk),
+        qris_masuk = GREATEST(rekap_penjualan_harian.qris_masuk, EXCLUDED.qris_masuk),
+        transfer_masuk = GREATEST(rekap_penjualan_harian.transfer_masuk, EXCLUDED.transfer_masuk),
+        shopeefood_masuk = GREATEST(rekap_penjualan_harian.shopeefood_masuk, EXCLUDED.shopeefood_masuk),
+        gofood_masuk = GREATEST(rekap_penjualan_harian.gofood_masuk, EXCLUDED.gofood_masuk),
+        grabfood_masuk = GREATEST(rekap_penjualan_harian.grabfood_masuk, EXCLUDED.grabfood_masuk),
+        kerugian_batal = GREATEST(rekap_penjualan_harian.kerugian_batal, EXCLUDED.kerugian_batal),
+        sumber = 'arsip_90_hari',
+        archived_at = NOW(),
+        updated_at = NOW();
+
+    GET DIAGNOSTICS v_archived = ROW_COUNT;
+
+    -- 2. Hapus HANYA rincian item & struk yang lebih tua dari cutoff_ts
+    DELETE FROM transaksi_item WHERE transaksi_id IN (SELECT id FROM transaksi WHERE waktu < cutoff_ts);
+    DELETE FROM transaksi WHERE waktu < cutoff_ts;
+    GET DIAGNOSTICS v_deleted = ROW_COUNT;
+
+    RETURN QUERY SELECT v_archived, v_deleted;
+END;
+$$;
 
 -- ------------------------------------------------------------------------------
 -- SUPABASE REALTIME CONFIGURATION

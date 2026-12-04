@@ -28,7 +28,9 @@ import {
   PembayaranFixedCostBulanan,
   PembelianBahanGudang,
   TabunganKaryawanItem,
-  PaymentMethod
+  PaymentMethod,
+  RekapPenjualanHarian,
+  DatabaseHealthStats
 } from './types';
 import { 
   INITIAL_CABANG, 
@@ -72,6 +74,7 @@ const STORAGE_KEYS = {
   OPEN_BILLS: 'pak_agan_open_bills_v1',
   ACTIVE_SHIFT_PREFIX: 'pak_agan_active_shift_v5_demo_week_',
   DELETED_KARYAWAN: 'pakagan_deleted_karyawan_v2',
+  REKAP_HARIAN: 'pak_agan_rekap_penjualan_harian_v1',
 };
 
 // In-Memory state initialization
@@ -125,6 +128,18 @@ function isNavigatorOffline(): boolean {
 
 function isDuplicatePgError(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && (err as { code?: string }).code === '23505');
+}
+
+function isMissingRelationError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: string }).code || '');
+  const msg = String((err as { message?: string }).message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the table')
+  );
 }
 
 // ----------------------------------------------------------------------------
@@ -2697,7 +2712,7 @@ export class PosDatabase {
     let cloudShifts: any[] = [];
     if (isSupabaseConfigured && supabase) {
       try {
-        let query = supabase.from('shift').select('*').order('waktu_buka', { ascending: false }).limit(200);
+        let query = supabase.from('shift').select('*').order('waktu_buka', { ascending: false }).range(0, 999);
         if (cabangId && cabangId !== 'all') {
           const targetUuid = getBranchUuid(cabangId);
           if (targetUuid) query = query.eq('cabang_id', targetUuid);
@@ -2905,73 +2920,104 @@ export class PosDatabase {
   }
 
   // --------------------------------------------------------------------------
-  // TRANSAKSI PENJUALAN
+  // TRANSAKSI PENJUALAN (PAGINATED & DATE-RANGE SAFE, TANPA BATAS LIMIT 500)
   // --------------------------------------------------------------------------
-  async getTransaksiList(cabangId?: string): Promise<Transaksi[]> {
+  private decodeTransaksiRow(d: any): Transaksi {
+    return {
+      id: d.id,
+      invoice_no: d.invoice_no,
+      cabang_id: d.cabang_id,
+      cabang_nama: resolveLiveBranchName(d.cabang_id, d.cabang_nama),
+      shift_id: d.shift_id,
+      karyawan_id: d.karyawan_id,
+      nama_pelanggan: d.nama_pelanggan,
+      waktu: d.waktu,
+      subtotal: Number(d.subtotal),
+      diskon: Number(d.diskon || 0),
+      total: Number(d.total),
+      metode_bayar: d.metode_bayar,
+      bayar: Number(d.bayar),
+      kembali: Number(d.kembali || 0),
+      status: d.status,
+      is_offline_synced: d.is_offline_synced,
+      items: (d.items || []).map((it: any) => {
+        let cleanCatatan = it.catatan || '';
+        let temp = it.temperature;
+        let varianNama = it.varian_nama;
+        let hpp = it.hpp !== undefined && it.hpp !== null ? Number(it.hpp) : undefined;
+        const metaMatch = typeof cleanCatatan === 'string' ? cleanCatatan.match(/\[\[IMETA:([\s\S]*?)\]\]/) : null;
+        if (metaMatch) {
+          try {
+            const meta = JSON.parse(metaMatch[1]);
+            if (meta.temp) temp = meta.temp;
+            if (meta.var) varianNama = meta.var;
+            if (meta.hpp !== undefined) hpp = Number(meta.hpp);
+          } catch {}
+          cleanCatatan = cleanCatatan.replace(/\s*\[\[IMETA:[\s\S]*?\]\]/g, '').trim();
+        }
+        return {
+          id: it.id,
+          transaksi_id: it.transaksi_id,
+          menu_id: it.menu_id,
+          nama_menu: it.nama_menu,
+          harga: Number(it.harga),
+          hpp,
+          qty: Number(it.qty),
+          subtotal: Number(it.subtotal),
+          subtotal_hpp: hpp ? hpp * Number(it.qty) : undefined,
+          catatan: cleanCatatan || undefined,
+          temperature: temp,
+          varian_nama: varianNama,
+        };
+      }),
+    };
+  }
+
+  async getTransaksiList(
+    cabangId?: string,
+    options?: {
+      startIso?: string;
+      endIso?: string;
+      pageSize?: number;
+      maxRows?: number;
+    }
+  ): Promise<Transaksi[]> {
     let cloudList: Transaksi[] = [];
     if (isSupabaseConfigured && supabase) {
       try {
-        let query = supabase
-          .from('transaksi')
-          .select('*, items:transaksi_item(*)')
-          .order('waktu', { ascending: false })
-          .limit(cabangId && cabangId !== 'all' ? 300 : 500);
-        if (cabangId && cabangId !== 'all') {
-          const targetUuid = getBranchUuid(cabangId);
+        const pageSize = Math.min(Math.max(options?.pageSize || 1000, 100), 1000);
+        const hasDateRange = Boolean(options?.startIso || options?.endIso);
+        const maxRows = options?.maxRows ?? (hasDateRange ? 25000 : cabangId && cabangId !== 'all' ? 1000 : 5000);
+        const targetUuid = cabangId && cabangId !== 'all' ? getBranchUuid(cabangId) : null;
+        let from = 0;
+
+        while (from < maxRows) {
+          const to = Math.min(from + pageSize - 1, maxRows - 1);
+          let query = supabase
+            .from('transaksi')
+            .select('*, items:transaksi_item(*)')
+            .order('waktu', { ascending: false })
+            .range(from, to);
+
           if (targetUuid) {
             query = query.eq('cabang_id', targetUuid);
           }
-        }
-        const { data, error } = await withQueryTimeout(query);
-        if (!error && data) {
-          cloudList = data.map((d: any) => ({
-            id: d.id,
-            invoice_no: d.invoice_no,
-            cabang_id: d.cabang_id,
-            cabang_nama: resolveLiveBranchName(d.cabang_id, d.cabang_nama),
-            shift_id: d.shift_id,
-            karyawan_id: d.karyawan_id,
-            nama_pelanggan: d.nama_pelanggan,
-            waktu: d.waktu,
-            subtotal: Number(d.subtotal),
-            diskon: Number(d.diskon || 0),
-            total: Number(d.total),
-            metode_bayar: d.metode_bayar,
-            bayar: Number(d.bayar),
-            kembali: Number(d.kembali || 0),
-            status: d.status,
-            is_offline_synced: d.is_offline_synced,
-            items: (d.items || []).map((it: any) => {
-              let cleanCatatan = it.catatan || '';
-              let temp = it.temperature;
-              let varianNama = it.varian_nama;
-              let hpp = it.hpp !== undefined ? Number(it.hpp) : undefined;
-              const metaMatch = typeof cleanCatatan === 'string' ? cleanCatatan.match(/\[\[IMETA:([\s\S]*?)\]\]/) : null;
-              if (metaMatch) {
-                try {
-                  const meta = JSON.parse(metaMatch[1]);
-                  if (meta.temp) temp = meta.temp;
-                  if (meta.var) varianNama = meta.var;
-                  if (meta.hpp !== undefined) hpp = Number(meta.hpp);
-                } catch {}
-                cleanCatatan = cleanCatatan.replace(/\s*\[\[IMETA:[\s\S]*?\]\]/g, '').trim();
-              }
-              return {
-                id: it.id,
-                transaksi_id: it.transaksi_id,
-                menu_id: it.menu_id,
-                nama_menu: it.nama_menu,
-                harga: Number(it.harga),
-                hpp,
-                qty: Number(it.qty),
-                subtotal: Number(it.subtotal),
-                subtotal_hpp: hpp ? hpp * Number(it.qty) : undefined,
-                catatan: cleanCatatan || undefined,
-                temperature: temp,
-                varian_nama: varianNama,
-              };
-            }),
-          }));
+          if (options?.startIso) {
+            query = query.gte('waktu', options.startIso);
+          }
+          if (options?.endIso) {
+            query = query.lte('waktu', options.endIso);
+          }
+
+          const { data, error } = await withQueryTimeout(query, 15000);
+          if (error || !data) break;
+
+          for (const row of data) {
+            cloudList.push(this.decodeTransaksiRow(row));
+          }
+
+          if (data.length < pageSize) break;
+          from += pageSize;
         }
       } catch (e) {
         console.warn('Fallback to local transaksi:', e);
@@ -5584,6 +5630,436 @@ export class PosDatabase {
       this.offlineSyncInFlight = null;
     });
     return this.offlineSyncInFlight;
+  }
+
+  // --------------------------------------------------------------------------
+  // REKAP PENJUALAN HARIAN ABADI & MONITOR RETENSI STRUK 90 HARI (3 BULAN)
+  // Melindungi Omzet, HPP, Channel, Gaji, Fixed Cost agar tidak pernah Rp 0.
+  // --------------------------------------------------------------------------
+  async getRekapHarianList(
+    startDate?: string,
+    endDate?: string
+  ): Promise<{ list: RekapPenjualanHarian[]; cloudTableReady: boolean }> {
+    const localList = loadLocal<RekapPenjualanHarian[]>(STORAGE_KEYS.REKAP_HARIAN, []);
+    let cloudTableReady = false;
+    let cloudList: RekapPenjualanHarian[] = [];
+
+    if (isSupabaseConfigured && supabase) {
+      try {
+        let query = supabase
+          .from('rekap_penjualan_harian')
+          .select('*')
+          .order('tanggal', { ascending: false })
+          .range(0, 1999);
+        if (startDate) query = query.gte('tanggal', startDate);
+        if (endDate) query = query.lte('tanggal', endDate);
+        const { data, error } = await withQueryTimeout(query);
+        if (!error && data) {
+          cloudTableReady = true;
+          cloudList = data.map((r: any) => ({
+            id: r.id,
+            tanggal: r.tanggal,
+            cabang_id: r.cabang_id,
+            jumlah_nota: Number(r.jumlah_nota || 0),
+            omzet_kotor: Number(r.omzet_kotor || 0),
+            total_hpp: Number(r.total_hpp || 0),
+            tunai_masuk: Number(r.tunai_masuk || 0),
+            qris_masuk: Number(r.qris_masuk || 0),
+            transfer_masuk: Number(r.transfer_masuk || 0),
+            shopeefood_masuk: Number(r.shopeefood_masuk || 0),
+            gofood_masuk: Number(r.gofood_masuk || 0),
+            grabfood_masuk: Number(r.grabfood_masuk || 0),
+            kerugian_batal: Number(r.kerugian_batal || 0),
+            sumber: r.sumber === 'arsip_90_hari' ? 'arsip_90_hari' : 'live_snapshot',
+            archived_at: r.archived_at,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+          }));
+        } else if (error && !isMissingRelationError(error)) {
+          console.warn('Supabase getRekapHarianList error:', error);
+        }
+      } catch (e) {
+        console.warn('getRekapHarianList exception:', e);
+      }
+    }
+
+    const merged = new Map<string, RekapPenjualanHarian>();
+    for (const r of localList) {
+      merged.set(`${r.tanggal}__${getBranchUuid(r.cabang_id) || r.cabang_id}`, r);
+    }
+    for (const r of cloudList) {
+      merged.set(`${r.tanggal}__${getBranchUuid(r.cabang_id) || r.cabang_id}`, r);
+    }
+
+    let list = Array.from(merged.values());
+    if (startDate) list = list.filter(r => r.tanggal >= startDate);
+    if (endDate) list = list.filter(r => r.tanggal <= endDate);
+    list.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+    return { list, cloudTableReady };
+  }
+
+  computeRekapRowsFromData(params: {
+    transactions: Transaksi[];
+    shifts: Shift[];
+    menus: MenuItem[];
+    source?: 'live_snapshot' | 'arsip_90_hari';
+  }): RekapPenjualanHarian[] {
+    const { transactions, shifts, menus, source = 'live_snapshot' } = params;
+    const menuHppMap: Record<string, number> = {};
+    const menuHppEsMap: Record<string, number> = {};
+    const menuObjMap: Record<string, MenuItem> = {};
+    menus.forEach(m => {
+      const defHpp = m.hpp !== undefined && m.hpp > 0 ? m.hpp : Math.round(m.harga * 0.32) || 4000;
+      const defHppEs = m.hpp_es !== undefined && m.hpp_es > 0 ? m.hpp_es : defHpp;
+      menuHppMap[m.id] = defHpp;
+      menuHppEsMap[m.id] = defHppEs;
+      menuObjMap[m.id] = m;
+      if (m.kode) {
+        menuHppMap[m.kode] = defHpp;
+        menuHppEsMap[m.kode] = defHppEs;
+        menuObjMap[m.kode] = m;
+      }
+      if (m.nama) {
+        menuHppMap[m.nama.toLowerCase()] = defHpp;
+        menuHppEsMap[m.nama.toLowerCase()] = defHppEs;
+        menuObjMap[m.nama.toLowerCase()] = m;
+      }
+    });
+
+    const grouped = new Map<string, RekapPenjualanHarian>();
+    const nowIso = new Date().toISOString();
+
+    for (const trx of transactions) {
+      const branchUuid = getBranchUuid(trx.cabang_id) || trx.cabang_id;
+      const bizDate =
+        getBusinessDateForRecord({
+          timestamp: trx.waktu,
+          shiftId: trx.shift_id,
+          cabangId: branchUuid,
+          shifts,
+          isBranchEqual: isBranchMatch,
+        }) || toWibDateString(trx.waktu);
+      if (!bizDate || !branchUuid) continue;
+
+      const key = `${bizDate}__${branchUuid}`;
+      let rec = grouped.get(key);
+      if (!rec) {
+        rec = {
+          id: `${bizDate}__${branchUuid}`,
+          tanggal: bizDate,
+          cabang_id: branchUuid,
+          jumlah_nota: 0,
+          omzet_kotor: 0,
+          total_hpp: 0,
+          tunai_masuk: 0,
+          qris_masuk: 0,
+          transfer_masuk: 0,
+          shopeefood_masuk: 0,
+          gofood_masuk: 0,
+          grabfood_masuk: 0,
+          kerugian_batal: 0,
+          sumber: source,
+          archived_at: nowIso,
+          updated_at: nowIso,
+        };
+        grouped.set(key, rec);
+      }
+
+      const totalVal = Number(trx.total || 0);
+      if (trx.status === 'cancelled') {
+        rec.kerugian_batal += totalVal;
+        continue;
+      }
+      if (trx.status !== 'completed') continue;
+
+      rec.jumlah_nota += 1;
+      rec.omzet_kotor += totalVal;
+
+      const pay = (trx.metode_bayar || 'tunai').toLowerCase().trim();
+      if (pay === 'tunai' || pay === 'cash') rec.tunai_masuk += totalVal;
+      else if (pay === 'qris') rec.qris_masuk += totalVal;
+      else if (pay.includes('transfer') || pay === 'tf' || pay === 'bank') rec.transfer_masuk += totalVal;
+      else if (pay.includes('shopee')) rec.shopeefood_masuk += totalVal;
+      else if (pay.includes('gofood') || pay.includes('gopay')) rec.gofood_masuk += totalVal;
+      else if (pay.includes('grab') || pay.includes('ovo')) rec.grabfood_masuk += totalVal;
+      else rec.tunai_masuk += totalVal;
+
+      for (const it of trx.items || []) {
+        const matchedMenu =
+          menuObjMap[it.menu_id] || (it.nama_menu ? menuObjMap[it.nama_menu.toLowerCase()] : undefined);
+        let itemHpp: number | undefined = it.hpp !== undefined && it.hpp > 0 ? it.hpp : undefined;
+        if (!itemHpp && matchedMenu && it.varian_nama && matchedMenu.has_variasi_harga) {
+          if (matchedMenu.varian_nama_2 && it.varian_nama.toLowerCase() === matchedMenu.varian_nama_2.toLowerCase()) {
+            itemHpp = matchedMenu.varian_hpp_2;
+          } else if (matchedMenu.varian_nama_1 && it.varian_nama.toLowerCase() === matchedMenu.varian_nama_1.toLowerCase()) {
+            itemHpp = matchedMenu.varian_hpp_1;
+          }
+        }
+        if (!itemHpp || itemHpp <= 0) {
+          itemHpp =
+            it.temperature === 'dingin'
+              ? menuHppEsMap[it.menu_id] ||
+                (it.nama_menu && menuHppEsMap[it.nama_menu.toLowerCase()]) ||
+                menuHppMap[it.menu_id] ||
+                (it.nama_menu && menuHppMap[it.nama_menu.toLowerCase()]) ||
+                4000
+              : menuHppMap[it.menu_id] ||
+                (it.nama_menu && menuHppMap[it.nama_menu.toLowerCase()]) ||
+                4000;
+        }
+        rec.total_hpp += itemHpp * Number(it.qty || 1);
+      }
+    }
+
+    return Array.from(grouped.values()).sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+  }
+
+  async syncRekapHarianSnapshot(params?: {
+    transactions?: Transaksi[];
+    shifts?: Shift[];
+    menus?: MenuItem[];
+    source?: 'live_snapshot' | 'arsip_90_hari';
+  }): Promise<{ savedCount: number; cloudTableReady: boolean; rows: RekapPenjualanHarian[] }> {
+    const [transactions, shifts, menus] = await Promise.all([
+      params?.transactions ? Promise.resolve(params.transactions) : this.getTransaksiList(undefined, { maxRows: 25000 }),
+      params?.shifts ? Promise.resolve(params.shifts) : this.getShiftList(),
+      params?.menus ? Promise.resolve(params.menus) : this.getMenuList(),
+    ]);
+
+    const rows = this.computeRekapRowsFromData({
+      transactions,
+      shifts,
+      menus,
+      source: params?.source || 'live_snapshot',
+    });
+
+    const existingLocal = loadLocal<RekapPenjualanHarian[]>(STORAGE_KEYS.REKAP_HARIAN, []);
+    const merged = new Map<string, RekapPenjualanHarian>();
+    for (const r of existingLocal) {
+      merged.set(`${r.tanggal}__${getBranchUuid(r.cabang_id) || r.cabang_id}`, r);
+    }
+    for (const r of rows) {
+      merged.set(`${r.tanggal}__${r.cabang_id}`, r);
+    }
+    saveLocalCache(STORAGE_KEYS.REKAP_HARIAN, Array.from(merged.values()));
+
+    let cloudTableReady = false;
+    if (isSupabaseConfigured && supabase && rows.length > 0) {
+      try {
+        const payload = rows.map(r => ({
+          tanggal: r.tanggal,
+          cabang_id: r.cabang_id,
+          jumlah_nota: r.jumlah_nota,
+          omzet_kotor: r.omzet_kotor,
+          total_hpp: r.total_hpp,
+          tunai_masuk: r.tunai_masuk,
+          qris_masuk: r.qris_masuk,
+          transfer_masuk: r.transfer_masuk,
+          shopeefood_masuk: r.shopeefood_masuk,
+          gofood_masuk: r.gofood_masuk,
+          grabfood_masuk: r.grabfood_masuk,
+          kerugian_batal: r.kerugian_batal,
+          sumber: r.sumber,
+          archived_at: r.archived_at || new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }));
+        const { error } = await withQueryTimeout(
+          supabase.from('rekap_penjualan_harian').upsert(payload, { onConflict: 'tanggal,cabang_id' })
+        );
+        if (!error) {
+          cloudTableReady = true;
+        } else if (!isMissingRelationError(error)) {
+          console.warn('upsert rekap_penjualan_harian error:', error);
+        }
+      } catch (e) {
+        console.warn('syncRekapHarianSnapshot exception:', e);
+      }
+    }
+
+    return { savedCount: rows.length, cloudTableReady, rows };
+  }
+
+  async getDatabaseHealthStats(retentionDays = 90): Promise<DatabaseHealthStats> {
+    const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+    const cutoffIso = new Date(cutoffMs).toISOString();
+    const cutoffDateWib = toWibDateString(cutoffIso);
+
+    const safeCount = async (table: string, filterLtWaktu?: string): Promise<{ count: number; missing?: boolean }> => {
+      if (!isSupabaseConfigured || !supabase) return { count: 0 };
+      try {
+        let q = supabase.from(table).select('id', { count: 'exact', head: true });
+        if (filterLtWaktu) q = q.lt('waktu', filterLtWaktu);
+        const { count, error } = await withQueryTimeout(q);
+        if (error) {
+          if (isMissingRelationError(error)) return { count: 0, missing: true };
+          return { count: 0 };
+        }
+        return { count: count || 0 };
+      } catch {
+        return { count: 0 };
+      }
+    };
+
+    const oldestPromise =
+      isSupabaseConfigured && supabase
+        ? withQueryTimeout(
+            supabase.from('transaksi').select('waktu').order('waktu', { ascending: true }).limit(1)
+          ).catch(() => ({ data: null, error: null }))
+        : Promise.resolve({ data: null, error: null });
+
+    const [
+      trxRes,
+      itemRes,
+      shiftRes,
+      payrollRes,
+      absRes,
+      expRes,
+      karRes,
+      menuRes,
+      cabangRes,
+      fcRes,
+      rekapRes,
+      expiredRes,
+      oldestRes,
+    ] = await Promise.all([
+      safeCount('transaksi'),
+      safeCount('transaksi_item'),
+      safeCount('shift'),
+      safeCount('payroll'),
+      safeCount('absensi'),
+      safeCount('pengeluaran_kasbon'),
+      safeCount('karyawan'),
+      safeCount('menu'),
+      safeCount('cabang'),
+      safeCount('pembayaran_fixed_cost_bulanan'),
+      safeCount('rekap_penjualan_harian'),
+      safeCount('transaksi', cutoffIso),
+      oldestPromise,
+    ]);
+
+    const oldestWaktu: string | null =
+      oldestRes && (oldestRes as any).data && (oldestRes as any).data[0]?.waktu
+        ? (oldestRes as any).data[0].waktu
+        : null;
+    const oldestAgeDays = oldestWaktu
+      ? Math.max(0, Math.floor((Date.now() - new Date(oldestWaktu).getTime()) / (24 * 60 * 60 * 1000)))
+      : 0;
+
+    // Perkiraan konservatif ruang Postgres (index + row header + payload)
+    const estimatedDbMb = Number(
+      (
+        2 +
+        (trxRes.count * 1.3 + itemRes.count * 0.45 + shiftRes.count * 1.0 + expRes.count * 1.5) / 1024
+      ).toFixed(2)
+    );
+
+    return {
+      checkedAt: new Date().toISOString(),
+      retentionDays,
+      cutoffDateWib,
+      oldestTransaksiWaktu: oldestWaktu,
+      oldestAgeDays,
+      expiredTransaksiCount: expiredRes.count,
+      counts: {
+        transaksi: trxRes.count,
+        transaksi_item: itemRes.count,
+        shift: shiftRes.count,
+        payroll: payrollRes.count,
+        absensi: absRes.count,
+        pengeluaran_kasbon: expRes.count,
+        karyawan: karRes.count,
+        menu: menuRes.count,
+        cabang: cabangRes.count,
+        fixed_cost_payments: fcRes.count,
+        rekap_harian: rekapRes.count,
+      },
+      rekapTableReady: !rekapRes.missing,
+      estimatedDbMb,
+      quotaMb: 500,
+    };
+  }
+
+  async exportAndArchiveOldReceipts(options?: {
+    retentionDays?: number;
+    deleteAfterArchive?: boolean;
+  }): Promise<{
+    cutoffIso: string;
+    cutoffDateWib: string;
+    transaksiCount: number;
+    deletedTransaksiCount: number;
+    rekapSavedCount: number;
+    cloudTableReady: boolean;
+    backupPayload: {
+      generatedAt: string;
+      retentionDays: number;
+      cutoffIso: string;
+      protectedTablesUntouched: string[];
+      rekapHarian: RekapPenjualanHarian[];
+      transaksiCount: number;
+      transaksi: Transaksi[];
+    };
+  }> {
+    const retentionDays = options?.retentionDays ?? 90;
+    const cutoffIso = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+    const cutoffDateWib = toWibDateString(cutoffIso);
+
+    const oldTransactions = await this.getTransaksiList(undefined, {
+      endIso: cutoffIso,
+      maxRows: 25000,
+    });
+    const [shifts, menus] = await Promise.all([this.getShiftList(), this.getMenuList()]);
+
+    const rekapResult = await this.syncRekapHarianSnapshot({
+      transactions: oldTransactions,
+      shifts,
+      menus,
+      source: options?.deleteAfterArchive ? 'arsip_90_hari' : 'live_snapshot',
+    });
+
+    let deletedTransaksiCount = 0;
+    if (options?.deleteAfterArchive && oldTransactions.length > 0 && isSupabaseConfigured && supabase) {
+      const ids = oldTransactions.map(t => t.id).filter(isValidUuid);
+      for (let i = 0; i < ids.length; i += 100) {
+        const chunk = ids.slice(i, i + 100);
+        await withQueryTimeout(supabase.from('transaksi_item').delete().in('transaksi_id', chunk));
+        const { error: delErr } = await withQueryTimeout(
+          supabase.from('transaksi').delete().in('id', chunk)
+        );
+        if (delErr) {
+          throw new Error(`Gagal membersihkan chunk struk lama: ${delErr.message}`);
+        }
+        deletedTransaksiCount += chunk.length;
+      }
+    }
+
+    return {
+      cutoffIso,
+      cutoffDateWib,
+      transaksiCount: oldTransactions.length,
+      deletedTransaksiCount,
+      rekapSavedCount: rekapResult.savedCount,
+      cloudTableReady: rekapResult.cloudTableReady,
+      backupPayload: {
+        generatedAt: new Date().toISOString(),
+        retentionDays,
+        cutoffIso,
+        protectedTablesUntouched: [
+          'payroll',
+          'pembayaran_fixed_cost_bulanan',
+          'karyawan',
+          'absensi',
+          'tabungan_karyawan_log',
+          'pengeluaran_kasbon',
+          'menu',
+          'cabang',
+          'shift',
+          'rekap_penjualan_harian',
+        ],
+        rekapHarian: rekapResult.rows,
+        transaksiCount: oldTransactions.length,
+        transaksi: oldTransactions,
+      },
+    };
   }
 }
 
