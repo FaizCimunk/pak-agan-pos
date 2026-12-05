@@ -58,6 +58,7 @@ export default function PosPage() {
   // Modals
   const [isShiftOpenOpen, setIsShiftOpenOpen] = useState<boolean>(false);
   const [isShiftCloseOpen, setIsShiftCloseOpen] = useState<boolean>(false);
+  const [closingShiftSnapshot, setClosingShiftSnapshot] = useState<Shift | null>(null);
   const [isPaymentOpen, setIsPaymentOpen] = useState<boolean>(false);
   const [isReceiptOpen, setIsReceiptOpen] = useState<boolean>(false);
   const [isKitchenModalOpen, setIsKitchenModalOpen] = useState<boolean>(false);
@@ -882,7 +883,10 @@ export default function PosPage() {
         currentCabang={currentCabang}
         activeShift={activeShift}
         onOpenShiftClick={() => setIsShiftOpenOpen(true)}
-        onCloseShiftClick={() => setIsShiftCloseOpen(true)}
+        onCloseShiftClick={() => {
+          setClosingShiftSnapshot(activeShift);
+          setIsShiftCloseOpen(true);
+        }}
         onExpenseClick={() => {
           if (!activeShift) {
             alert('Silakan buka shift kasir terlebih dahulu untuk mencatat belanja toko / kasbon.');
@@ -1051,7 +1055,7 @@ export default function PosPage() {
       )}
 
       {/* Shift Guard Banner if shift is closed */}
-      {!activeShift && (
+      {!activeShift && !isShiftCloseOpen && (
         <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-30 p-4 bg-brand-dark/95 backdrop-blur-md text-white rounded-2xl shadow-2xl border border-brand-primary flex items-center justify-between animate-bounce">
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 rounded-xl bg-accent-gold text-white flex items-center justify-center font-bold">
@@ -1084,14 +1088,21 @@ export default function PosPage() {
         />
       )}
 
-      {isShiftCloseOpen && activeShift && (
+      {isShiftCloseOpen && (closingShiftSnapshot || activeShift) && (
         <ShiftCloseModal
-          shift={activeShift}
+          shift={(closingShiftSnapshot || activeShift)!}
           cabang={currentCabang}
-          onClose={() => setIsShiftCloseOpen(false)}
-          onShiftBalanceUpdated={(refreshed) => setActiveShift(refreshed)}
+          onClose={() => {
+            setIsShiftCloseOpen(false);
+            setClosingShiftSnapshot(null);
+          }}
+          onShiftBalanceUpdated={(refreshed) => {
+            setClosingShiftSnapshot(refreshed);
+            setActiveShift(refreshed);
+          }}
           onSuccess={async () => {
             setActiveShift(null);
+            setClosingShiftSnapshot(null);
             setIsShiftCloseOpen(false);
             await loadData();
           }}
