@@ -28,10 +28,10 @@ import {
   PengeluaranKasbon,
   PaymentMethod 
 } from '@/lib/types';
-import { db, generateUUID, isBranchMatch } from '@/lib/db';
+import { db, generateUUID, getBranchUuid, isBranchMatch } from '@/lib/db';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { printerService, getItemKitchenStation } from '@/lib/printer';
-import { generateInvoiceNumber, formatRupiah, getTodayDateString, toWibDateString, toWibBusinessDateString } from '@/lib/utils';
+import { generateInvoiceNumber, formatRupiah, getTodayDateString, toWibDateString, toWibBusinessDateString, getWibDayWindowQueryRange } from '@/lib/utils';
 import { Lock, ShoppingBag, ArrowRight, X } from 'lucide-react';
 
 const DEVICE_LOCK_KEY = 'pakagan_device_cabang_id';
@@ -96,6 +96,8 @@ export default function PosPage() {
   const router = useRouter();
   const currentCabangRef = useRef<Cabang | null>(null);
   currentCabangRef.current = currentCabang;
+  const activeShiftRef = useRef<Shift | null>(null);
+  activeShiftRef.current = activeShift;
   const hasPromptedInitialShiftRef = useRef<boolean>(false);
   const orientationModeRef = useRef<'portrait' | 'landscape'>('portrait');
   orientationModeRef.current = orientationMode;
@@ -103,7 +105,9 @@ export default function PosPage() {
 
   const isSyncingPosRef = useRef<boolean>(false);
   const queuedPosSyncRef = useRef<boolean>(false);
+  const isSyncingSalesRef = useRef<boolean>(false);
   const posSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const posMenuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showOrientationNotice = useCallback((msg: string) => {
     setOrientationFeedback(msg);
@@ -189,6 +193,19 @@ export default function PosPage() {
     void applyOrientationLock(nextMode, true);
   }, [applyOrientationLock]);
 
+  const getBranchTransactionStartIso = useCallback((): string => {
+    const dayRange = getWibDayWindowQueryRange(getTodayDateString(), 2, 1);
+    const activeOpen = activeShiftRef.current?.waktu_buka;
+    if (activeOpen) {
+      const openMs = new Date(activeOpen).getTime();
+      const rangeStartMs = new Date(dayRange.startIso).getTime();
+      if (!isNaN(openMs) && openMs - 3600_000 < rangeStartMs) {
+        return new Date(openMs - 3600_000).toISOString();
+      }
+    }
+    return dayRange.startIso;
+  }, []);
+
   const syncPosState = useCallback(async (promptShiftIfMissing = false) => {
     if (isSyncingPosRef.current) {
       queuedPosSyncRef.current = true;
@@ -200,13 +217,14 @@ export default function PosPage() {
         currentCabangRef.current?.id ||
         (typeof window !== 'undefined' ? localStorage.getItem(DEVICE_LOCK_KEY) : null) ||
         undefined;
+      const startIso = getBranchTransactionStartIso();
 
       const [cabangs, menus, kategories, allKars, trxs, exps] = await Promise.all([
         db.getCabangList(),
         db.getMenuList(),
         db.getKategoriList(),
         db.getAllKaryawan(),
-        db.getTransaksiList(preferredCabangId),
+        db.getTransaksiList(preferredCabangId, { startIso }),
         db.getPengeluaranList(preferredCabangId),
       ]);
 
@@ -276,6 +294,47 @@ export default function PosPage() {
         syncPosState(false);
       }
     }
+  }, [getBranchTransactionStartIso]);
+
+  // Sync super-hemat khusus shift, transaksi aktif & belanja cabang ini (tanpa mengunduh ulang 113 menu & karyawan)
+  const syncPosSalesOnly = useCallback(async () => {
+    const branchId =
+      currentCabangRef.current?.id ||
+      (typeof window !== 'undefined' ? localStorage.getItem(DEVICE_LOCK_KEY) : null);
+    if (!branchId) {
+      await syncPosState(false);
+      return;
+    }
+    if (isSyncingSalesRef.current || isSyncingPosRef.current) return;
+    isSyncingSalesRef.current = true;
+    try {
+      const startIso = getBranchTransactionStartIso();
+      const [trxs, exps, bills] = await Promise.all([
+        db.getTransaksiList(branchId, { startIso }),
+        db.getPengeluaranList(branchId),
+        db.getOpenBills(branchId),
+      ]);
+      setTransaksiList(trxs);
+      setExpenseList(exps);
+      setOpenBills(bills);
+
+      const shift = await db.getActiveShift(branchId, { transactions: trxs, expenses: exps });
+      setActiveShift(shift);
+    } catch (err) {
+      console.warn('syncPosSalesOnly error:', err);
+    } finally {
+      isSyncingSalesRef.current = false;
+    }
+  }, [getBranchTransactionStartIso, syncPosState]);
+
+  const syncMenuOnly = useCallback(async () => {
+    try {
+      const [menus, kategories] = await Promise.all([db.getMenuList(), db.getKategoriList()]);
+      setMenuList(menus);
+      setKategoriList(kategories);
+    } catch (err) {
+      console.warn('syncMenuOnly error:', err);
+    }
   }, []);
 
   // Initial Load & Device Binding
@@ -285,40 +344,65 @@ export default function PosPage() {
 
   useEffect(() => {
     loadData();
+  }, [loadData]);
 
-    // SINKRONISASI REALTIME KASIR: Nama toko, promo, Approval ACC Admin & Saldo Laci Shift
-    const scheduleSync = () => {
+  // Realtime terisolasi per cabang + polling cadangan hemat kuota (3 menit, non-menu)
+  useEffect(() => {
+    const scheduleSalesSync = () => {
       if (posSyncTimerRef.current) clearTimeout(posSyncTimerRef.current);
       posSyncTimerRef.current = setTimeout(() => {
-        syncPosState(false);
-      }, 150);
+        syncPosSalesOnly();
+      }, 1200);
     };
 
-    const handleStorageUpdate = () => scheduleSync();
+    const scheduleMenuSync = () => {
+      if (posMenuTimerRef.current) clearTimeout(posMenuTimerRef.current);
+      posMenuTimerRef.current = setTimeout(() => {
+        syncMenuOnly();
+      }, 1500);
+    };
+
+    const handleStorageUpdate = () => scheduleSalesSync();
     window.addEventListener('pak_agan_db_updated', handleStorageUpdate);
     window.addEventListener('pak_agan_open_bills_updated', handleStorageUpdate);
     window.addEventListener('storage', handleStorageUpdate);
 
-    // Supabase Realtime untuk push instan ketika Admin ACC/Tolak pengajuan belanja/kasbon atau update cabang
+    const activeBranchUuid = currentCabang?.id ? getBranchUuid(currentCabang.id) || currentCabang.id : null;
     let posChannel: any = null;
-    if (isSupabaseConfigured && supabase) {
+    if (isSupabaseConfigured && supabase && activeBranchUuid) {
       posChannel = supabase
-        .channel('pos_live_sync')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'pengeluaran_kasbon' }, scheduleSync)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'shift' }, scheduleSync)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'transaksi' }, scheduleSync)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'cabang' }, scheduleSync)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'absensi' }, scheduleSync)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'menu' }, scheduleSync)
+        .channel(`pos_live_${activeBranchUuid}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'pengeluaran_kasbon', filter: `cabang_id=eq.${activeBranchUuid}` },
+          scheduleSalesSync
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'shift', filter: `cabang_id=eq.${activeBranchUuid}` },
+          scheduleSalesSync
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'transaksi', filter: `cabang_id=eq.${activeBranchUuid}` },
+          scheduleSalesSync
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'cabang', filter: `id=eq.${activeBranchUuid}` },
+          () => syncPosState(false)
+        )
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'menu' }, scheduleMenuSync)
         .subscribe();
     }
 
-    // Auto-flush seluruh antrean offline (buka/tutup shift, transaksi, belanja/kasbon, absensi) saat online
+    // Auto-flush seluruh antrean offline saat kembali online (0 network call jika antrean kosong)
     const handleOnline = async () => {
       try {
         const res = await db.syncAllOfflineQueues();
         if (res.syncedCount > 0) {
-          console.log(`[POS] Tablet kembali online! Tersinkronisasi ${res.syncedCount} antrean offline ke Cloud Supabase.`);
+          console.log(`[POS] Tersinkronisasi ${res.syncedCount} antrean offline ke Cloud Supabase.`);
+          scheduleSalesSync();
         }
       } catch (err) {
         console.warn('Gagal sinkronisasi antrean offline:', err);
@@ -330,19 +414,24 @@ export default function PosPage() {
       handleOnline();
     }
 
-    // Interval cadangan setiap 15 detik agar approval/saldo laci tetap ter-update meski realtime websocket putus di 4G
+    // Interval cadangan hemat kuota: setiap 3 menit & hanya saat layar aktif terlihat
     const syncInterval = setInterval(() => {
-      if (typeof navigator !== 'undefined' && navigator.onLine) {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.onLine &&
+        (typeof document === 'undefined' || document.visibilityState === 'visible')
+      ) {
         handleOnline();
         if (typeof document === 'undefined' || !document.querySelector('.fixed.inset-0.z-50')) {
-          syncPosState(false);
+          syncPosSalesOnly();
         }
       }
-    }, 15000);
+    }, 180000);
 
     return () => {
       clearInterval(syncInterval);
       if (posSyncTimerRef.current) clearTimeout(posSyncTimerRef.current);
+      if (posMenuTimerRef.current) clearTimeout(posMenuTimerRef.current);
       window.removeEventListener('pak_agan_db_updated', handleStorageUpdate);
       window.removeEventListener('pak_agan_open_bills_updated', handleStorageUpdate);
       window.removeEventListener('storage', handleStorageUpdate);
@@ -351,7 +440,7 @@ export default function PosPage() {
         supabase.removeChannel(posChannel);
       }
     };
-  }, [loadData, syncPosState]);
+  }, [currentCabang?.id, syncPosSalesOnly, syncMenuOnly, syncPosState]);
 
   // Lock Device to a specific Cabang
   const handleLockDevice = async (cabangId: string) => {

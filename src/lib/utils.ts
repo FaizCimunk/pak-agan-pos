@@ -73,6 +73,24 @@ export function getWibMonthQueryRange(dateYmd: string): {
   };
 }
 
+// Rentang jendela sempit (mis. +/- beberapa hari) untuk live delta sync yang super hemat kuota egress
+export function getWibDayWindowQueryRange(
+  dateYmd?: string,
+  daysBefore = 2,
+  daysAfter = 1
+): { startIso: string; endIso: string } {
+  const safe = /^\d{4}-\d{2}-\d{2}$/.test((dateYmd || '').trim())
+    ? dateYmd!.trim()
+    : getTodayDateString();
+  const baseStartMs = new Date(`${safe}T00:00:00+07:00`).getTime();
+  const startMs = baseStartMs - daysBefore * 24 * 60 * 60 * 1000;
+  const endMs = baseStartMs + (daysAfter + 1) * 24 * 60 * 60 * 1000 - 1;
+  return {
+    startIso: new Date(startMs).toISOString(),
+    endIso: new Date(endMs).toISOString(),
+  };
+}
+
 // Konversi tanggal/timestamp ISO apa pun ke tanggal YYYY-MM-DD zona waktu WIB (Asia/Jakarta)
 export function toWibDateString(dateInput?: string | Date | null): string {
   if (!dateInput) return '';

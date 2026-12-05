@@ -37,7 +37,7 @@ import {
 } from '@/lib/types';
 import { db, isBranchMatch, isAbsensiApproved, isKaryawanMarkedDeleted } from '@/lib/db';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
-import { formatRupiah, formatNominal, parseNominal, formatWaktu, formatTanggalId, generateWhatsAppPayrollSlipLink, formatKaryawanRole, getTodayDateString, toWibDateString, getShiftOperationalDate, getBusinessDateForRecord, getWibMonthQueryRange } from '@/lib/utils';
+import { formatRupiah, formatNominal, parseNominal, formatWaktu, formatTanggalId, generateWhatsAppPayrollSlipLink, formatKaryawanRole, getTodayDateString, toWibDateString, getShiftOperationalDate, getBusinessDateForRecord, getWibMonthQueryRange, getWibDayWindowQueryRange } from '@/lib/utils';
 
 import { 
   TrendingUp, 
@@ -283,6 +283,30 @@ export default function AdminDashboardPage() {
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const salesTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastLoadedMonthRef = useRef<string>('');
+  const transaksiListRef = useRef<Transaksi[]>([]);
+  transaksiListRef.current = transaksiList;
+
+  const mergeTransaksiWindow = useCallback(
+    (existing: Transaksi[], fresh: Transaksi[], startIso: string, endIso: string): Transaksi[] => {
+      const startMs = new Date(startIso).getTime();
+      const endMs = new Date(endIso).getTime();
+      const map = new Map<string, Transaksi>();
+      for (const trx of existing) {
+        const tMs = new Date(trx.waktu).getTime();
+        if (!isNaN(tMs) && tMs >= startMs && tMs <= endMs) {
+          continue; // Akan digantikan oleh data terbaru dalam jendela live delta
+        }
+        map.set(trx.invoice_no || trx.id, trx);
+      }
+      for (const trx of fresh) {
+        map.set(trx.invoice_no || trx.id, trx);
+      }
+      return Array.from(map.values()).sort(
+        (a, b) => new Date(b.waktu).getTime() - new Date(a.waktu).getTime()
+      );
+    },
+    []
+  );
 
   // Load All Master Data (tarik transaksi sesuai bulan terpilih tanpa limit 500 + Rekap Harian Abadi)
   const refreshAllData = useCallback(async () => {
@@ -335,38 +359,50 @@ export default function AdminDashboardPage() {
     }
   }, []);
 
-  // Refresh ringan khusus Penjualan, Shift & Belanja saat Realtime transaksi masuk (hemat egress 10 cabang)
-  const refreshSalesAndShiftData = useCallback(async () => {
-    if (isRefreshingRef.current) return;
-    try {
-      const monthRange = getWibMonthQueryRange(selectedDateRef.current);
-      lastLoadedMonthRef.current = monthRange.monthKey;
+  // Refresh super-hemat khusus Penjualan & Shift: pakai delta 3 hari saat di bulan aktif (tidak tarik ratusan/ribuan nota lama berulang)
+  const refreshSalesAndShiftData = useCallback(
+    async (mode: 'live_delta' | 'full_month' = 'live_delta') => {
+      if (isRefreshingRef.current) return;
+      try {
+        const monthRange = getWibMonthQueryRange(selectedDateRef.current);
+        const needFullMonth = mode === 'full_month' || lastLoadedMonthRef.current !== monthRange.monthKey;
+        const queryRange = needFullMonth
+          ? monthRange
+          : getWibDayWindowQueryRange(selectedDateRef.current, 2, 1);
 
-      const [trxs, expenses, rekapRes] = await Promise.all([
-        db.getTransaksiList(undefined, { startIso: monthRange.startIso, endIso: monthRange.endIso }),
-        db.getPengeluaranList(),
-        db.getRekapHarianList(),
-      ]);
+        lastLoadedMonthRef.current = monthRange.monthKey;
 
-      setTransaksiList(trxs);
-      setExpenseList(expenses);
-      setRekapHarianList(rekapRes.list);
+        const [fetchedTrxs, expenses, rekapRes] = await Promise.all([
+          db.getTransaksiList(undefined, { startIso: queryRange.startIso, endIso: queryRange.endIso }),
+          db.getPengeluaranList(),
+          db.getRekapHarianList(),
+        ]);
 
-      const shifts = await db.getShiftList(undefined, {
-        transactions: trxs,
-        expenses,
-      });
-      setShiftList(shifts);
-    } catch (err) {
-      console.warn('refreshSalesAndShiftData error:', err);
-    }
-  }, []);
+        const nextTrxs = needFullMonth
+          ? fetchedTrxs
+          : mergeTransaksiWindow(transaksiListRef.current, fetchedTrxs, queryRange.startIso, queryRange.endIso);
+
+        setTransaksiList(nextTrxs);
+        setExpenseList(expenses);
+        setRekapHarianList(rekapRes.list);
+
+        const shifts = await db.getShiftList(undefined, {
+          transactions: nextTrxs,
+          expenses,
+        });
+        setShiftList(shifts);
+      } catch (err) {
+        console.warn('refreshSalesAndShiftData error:', err);
+      }
+    },
+    [mergeTransaksiWindow]
+  );
 
   // Saat Boss berpindah bulan pada pemilih tanggal, otomatis muat transaksi utuh bulan tersebut
   const selectedMonthKey = selectedBossSummaryDate.slice(0, 7);
   useEffect(() => {
     if (lastLoadedMonthRef.current && lastLoadedMonthRef.current !== selectedMonthKey) {
-      refreshSalesAndShiftData();
+      refreshSalesAndShiftData('full_month');
     }
   }, [selectedMonthKey, refreshSalesAndShiftData]);
 
@@ -377,21 +413,21 @@ export default function AdminDashboardPage() {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = setTimeout(() => {
         refreshAllData();
-      }, 1500);
+      }, 2500);
     };
 
     const scheduleSalesRefresh = () => {
       if (salesTimerRef.current) clearTimeout(salesTimerRef.current);
       salesTimerRef.current = setTimeout(() => {
-        refreshSalesAndShiftData();
-      }, 1500);
+        refreshSalesAndShiftData('live_delta');
+      }, 2500);
     };
 
     const handleUpdate = () => scheduleFullRefresh();
     window.addEventListener('pak_agan_db_updated', handleUpdate);
     window.addEventListener('storage', handleUpdate);
 
-    // 1. Supabase Realtime live sync channel (dipisah jalur ringan vs jalur master agar hemat kuota 10 cabang)
+    // 1. Supabase Realtime live sync channel (dipisah jalur ringan delta 3 hari vs jalur master)
     let channel: any = null;
     if (isSupabaseConfigured && supabase) {
       channel = supabase
@@ -406,13 +442,14 @@ export default function AdminDashboardPage() {
         .subscribe();
     }
 
-    // 2. Polling cadangan hemat kuota (90 detik) karena Realtime sudah push instan
+    // 2. Polling cadangan ultra-hemat (5 menit & hanya saat tab sedang dilihat aktif)
     const pollInterval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.querySelector('.fixed.inset-0.z-50')) {
-        return; // Jangan refresh saat pengguna sedang mengisi form modal
+      if (typeof document !== 'undefined') {
+        if (document.visibilityState !== 'visible') return;
+        if (document.querySelector('.fixed.inset-0.z-50')) return;
       }
-      refreshSalesAndShiftData();
-    }, 90000);
+      refreshSalesAndShiftData('live_delta');
+    }, 300000);
 
     return () => {
       window.removeEventListener('pak_agan_db_updated', handleUpdate);
