@@ -10,9 +10,12 @@ import {
   ArrowRight, 
   KeyRound,
   AlertCircle,
-  WifiOff
+  WifiOff,
+  RefreshCw,
+  CheckCircle2
 } from 'lucide-react';
-import { db, setStandaloneOfflineMode } from '@/lib/db';
+import { db, isBranchMatch, isCabangSyncedFromServer, setStandaloneOfflineMode } from '@/lib/db';
+import type { Cabang } from '@/lib/types';
 import AiBadgeFooter from '@/components/AiBadgeFooter';
 
 export default function LoginPage() {
@@ -25,6 +28,13 @@ export default function LoginPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [offlineLoading, setOfflineLoading] = useState<boolean>(false);
+  const [deviceBranch, setDeviceBranch] = useState<Cabang | null>(null);
+  const [offlineCacheStats, setOfflineCacheStats] = useState<{
+    menuCount: number;
+    staffCount: number;
+    synced: boolean;
+  }>({ menuCount: 0, staffCount: 0, synced: false });
+  const [refreshingCache, setRefreshingCache] = useState<boolean>(false);
 
   // Bersihkan kredensial lama di perangkat & Auto-Restore Sesi jika tab masih aktif
   useEffect(() => {
@@ -55,8 +65,87 @@ export default function LoginPage() {
         window.location.replace('/pos');
         return;
       }
+
+      // 3. Kunci & ingat cabang terakhir HP ini + segarkan cache terbaru otomatis bila sedang online
+      const hydrateCacheAndDeviceBranch = async (allowCloudSync: boolean) => {
+        try {
+          const offlineOnly = !allowCloudSync || !navigator.onLine;
+          const [cabangs, menus, kars] = await Promise.all([
+            db.getCabangList({ offlineOnly }),
+            offlineOnly
+              ? Promise.resolve(
+                  (() => {
+                    try {
+                      const raw = localStorage.getItem('pak_agan_menu_v5_demo_week');
+                      return raw ? JSON.parse(raw) : [];
+                    } catch {
+                      return [];
+                    }
+                  })()
+                )
+              : db.getMenuList(),
+            db.getAllKaryawan({ offlineOnly }),
+          ]);
+          if (!offlineOnly) {
+            void db.getKategoriList();
+          }
+
+          const currentLockId = localStorage.getItem('pakagan_device_cabang_id');
+          const matched = currentLockId
+            ? cabangs.find(c => isBranchMatch(c.id, currentLockId)) || null
+            : null;
+          setDeviceBranch(matched);
+          if (matched?.kasir_username) {
+            setIdentifier(prev => prev || matched.kasir_username || '');
+          }
+          setOfflineCacheStats({
+            menuCount: Array.isArray(menus) ? menus.length : 0,
+            staffCount: Array.isArray(kars) ? kars.filter((k: any) => k.role !== 'owner').length : 0,
+            synced: isCabangSyncedFromServer(),
+          });
+        } catch (err) {
+          console.warn('Prefetch cache login warning:', err);
+        }
+      };
+
+      void hydrateCacheAndDeviceBranch(false).then(() => {
+        if (navigator.onLine) {
+          void hydrateCacheAndDeviceBranch(true);
+        }
+      });
     }
   }, [router]);
+
+  const handleRefreshOfflineCache = async () => {
+    if (refreshingCache) return;
+    setRefreshingCache(true);
+    setErrorMsg(null);
+    try {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setErrorMsg('Internet sedang mati — memakai data cache terbaru yang tersimpan di HP ini.');
+        return;
+      }
+      const [cabangs, menus, , kars] = await Promise.all([
+        db.getCabangList(),
+        db.getMenuList(),
+        db.getKategoriList(),
+        db.getAllKaryawan(),
+      ]);
+      const currentLockId = localStorage.getItem('pakagan_device_cabang_id');
+      const matched = currentLockId ? cabangs.find(c => isBranchMatch(c.id, currentLockId)) || null : null;
+      setDeviceBranch(matched);
+      if (matched?.kasir_username) {
+        setIdentifier(prev => prev || matched.kasir_username || '');
+      }
+      setOfflineCacheStats({
+        menuCount: menus.length,
+        staffCount: kars.filter(k => k.role !== 'owner').length,
+        synced: isCabangSyncedFromServer(),
+      });
+    } finally {
+      setRefreshingCache(false);
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -220,14 +309,53 @@ export default function LoginPage() {
             </div>
           )}
 
+          {/* STATUS CABANG TERDAFTAR & KESIAPAN MEMORI OFFLINE HP */}
+          {(deviceBranch || offlineCacheStats.menuCount > 0) && (
+            <div className="relative z-10 mb-4 p-3 rounded-2xl bg-emerald-50/80 border border-emerald-200 text-xs flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 font-extrabold text-emerald-950 truncate">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span className="truncate">
+                    {deviceBranch ? `HP Cabang: ${deviceBranch.nama}` : 'Memori Offline HP Siap'}
+                  </span>
+                </div>
+                <div className="text-[10.5px] text-emerald-800/90 font-semibold mt-0.5 truncate">
+                  {offlineCacheStats.synced ? 'Data terbaru tersimpan' : 'Cache lokal tersimpan'} &bull;{' '}
+                  {offlineCacheStats.menuCount} Menu &bull; {offlineCacheStats.staffCount} Staf
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleRefreshOfflineCache}
+                disabled={refreshingCache}
+                className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-black flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                title="Tarik data cabang, menu, harga, & staf terbaru ke memori HP"
+              >
+                <RefreshCw className={`w-3 h-3 ${refreshingCache ? 'animate-spin' : ''}`} />
+                <span>{refreshingCache ? 'Sync...' : 'Update'}</span>
+              </button>
+            </div>
+          )}
+
           {/* MAIN SECURE UNIFIED LOGIN FORM */}
           <form onSubmit={handleLogin} className="space-y-4 relative z-10">
             
             {/* INPUT USERNAME */}
             <div>
-              <label className="block text-xs font-extrabold text-slate-800 mb-1.5">
-                Username:
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-extrabold text-slate-800">
+                  Username:
+                </label>
+                {identifier && (
+                  <button
+                    type="button"
+                    onClick={() => setIdentifier('')}
+                    className="text-[10.5px] text-slate-500 hover:text-emerald-800 font-bold hover:underline cursor-pointer"
+                  >
+                    Ganti Akun
+                  </button>
+                )}
+              </div>
               <div className="relative">
                 <input
                   type="text"

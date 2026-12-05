@@ -213,9 +213,21 @@ export default function PosPage() {
     }
     isSyncingPosRef.current = true;
     try {
+      let loggedUser: any = null;
+      if (typeof window !== 'undefined') {
+        try {
+          const rawUser = localStorage.getItem('pakagan_user') || sessionStorage.getItem('pakagan_user');
+          if (rawUser) loggedUser = JSON.parse(rawUser);
+        } catch {}
+      }
+
+      const sessionBranchId =
+        loggedUser?.role === 'kasir' && loggedUser?.cabang_id ? String(loggedUser.cabang_id) : null;
+      const lockedCabangId = typeof window !== 'undefined' ? localStorage.getItem(DEVICE_LOCK_KEY) : null;
       const preferredCabangId =
+        sessionBranchId ||
         currentCabangRef.current?.id ||
-        (typeof window !== 'undefined' ? localStorage.getItem(DEVICE_LOCK_KEY) : null) ||
+        lockedCabangId ||
         undefined;
       const startIso = getBranchTransactionStartIso();
 
@@ -234,17 +246,26 @@ export default function PosPage() {
       setTransaksiList(trxs);
       setExpenseList(exps);
 
-      const lockedCabangId = typeof window !== 'undefined' ? localStorage.getItem(DEVICE_LOCK_KEY) : null;
-      let targetCabang =
+      // Jangan biarkan user tanpa sesi & tanpa device-lock nyasar otomatis ke Cabang 1
+      if (typeof window !== 'undefined') {
+        const isSession = sessionStorage.getItem('pakagan_kasir_session') || localStorage.getItem('pakagan_kasir_session');
+        const isOwner = sessionStorage.getItem('pakagan_owner_authenticated');
+        if (!loggedUser && !isSession && !isOwner && !lockedCabangId) {
+          window.location.replace('/');
+          return;
+        }
+      }
+
+      const targetCabang =
+        (sessionBranchId ? cabangs.find(c => isBranchMatch(c.id, sessionBranchId)) : null) ||
         cabangs.find(c => isBranchMatch(c.id, currentCabangRef.current?.id || lockedCabangId)) ||
         cabangs[0] ||
         null;
 
-      if (!targetCabang && cabangs.length > 0) {
-        targetCabang = cabangs[0];
-      }
-      if (targetCabang && typeof window !== 'undefined' && !lockedCabangId) {
-        localStorage.setItem(DEVICE_LOCK_KEY, targetCabang.id);
+      if (targetCabang && typeof window !== 'undefined') {
+        if (!lockedCabangId || (sessionBranchId && !isBranchMatch(lockedCabangId, targetCabang.id))) {
+          localStorage.setItem(DEVICE_LOCK_KEY, targetCabang.id);
+        }
       }
 
       if (typeof window !== 'undefined') {
@@ -389,8 +410,18 @@ export default function PosPage() {
     };
   }, [currentCabang?.id, syncPosSalesOnly]);
 
-  // Lock Device to a specific Cabang
+  // Lock Device to a specific Cabang (akun kasir cabang tidak boleh lompat ke cabang lain)
   const handleLockDevice = async (cabangId: string) => {
+    if (typeof window !== 'undefined') {
+      try {
+        const rawUser = localStorage.getItem('pakagan_user') || sessionStorage.getItem('pakagan_user');
+        const u = rawUser ? JSON.parse(rawUser) : null;
+        if (u?.role === 'kasir' && u?.cabang_id && !isBranchMatch(cabangId, u.cabang_id)) {
+          alert('Akun kasir terkunci pada cabangnya sendiri dan tidak dapat berpindah ke cabang lain. Gunakan akun Owner untuk memindah cabang perangkat.');
+          return;
+        }
+      } catch {}
+    }
     const target = cabangList.find(c => isBranchMatch(c.id, cabangId)) || null;
     if (target?.is_kasir_locked) {
       alert(`Cabang "${target.nama}" saat ini sedang DIGEMBOK oleh Admin Pusat dan tidak dapat diaktifkan.`);
