@@ -1093,7 +1093,7 @@ export default function AdminDashboardPage() {
 
     const currentMonthKey = (selectedBossSummaryDate || '2026-10').slice(0, 7);
     const reportedBranches = targetBreakdowns.filter(b => b.hasDailyReportActivity);
-    const fixedCostSource = isAll && fixedCostScope === 'active_only' ? reportedBranches : targetBreakdowns;
+    const fixedCostSource = fixedCostScope === 'active_only' ? reportedBranches : targetBreakdowns;
 
     let totalSewaWajib = 0;
     let totalWifiWajib = 0;
@@ -1722,7 +1722,11 @@ export default function AdminDashboardPage() {
                         2. Fixed Cost Harian
                       </span>
                       <div className="flex items-center space-x-1 shrink-0">
-                        {activeExecutiveSummary.fixedCost === 0 ? (
+                        {fixedCostScope === 'active_only' && activeExecutiveSummary.reportedBranchCount === 0 ? (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-500/20 text-slate-200 border border-slate-400/30 text-[9px] font-bold inline-flex items-center space-x-1">
+                            <span>Belum Lapor</span>
+                          </span>
+                        ) : activeExecutiveSummary.fixedCost === 0 ? (
                           <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-black inline-flex items-center space-x-1">
                             <span>✓ LUNAS</span>
                           </span>
@@ -1750,22 +1754,20 @@ export default function AdminDashboardPage() {
                         >
                           {fixedCostDeductionMode === 'kas_riil' ? 'Kas Riil' : 'Amortisasi'}
                         </button>
-                        {activeExecutiveSummary.isAll && (
-                          <button
-                            type="button"
-                            onClick={() => handleChangeFixedCostScope(fixedCostScope === 'active_only' ? 'all_branches' : 'active_only')}
-                            className={`text-[8.5px] font-bold px-1.5 py-0.5 rounded-full border transition-all cursor-pointer ${
-                              fixedCostScope === 'active_only'
-                                ? 'bg-blue-500/20 text-blue-200 border-blue-400/40 hover:bg-blue-500/30'
-                                : 'bg-white/10 text-white/80 border-white/20 hover:bg-white/20'
-                            }`}
-                            title="Klik untuk beralih hitung Fixed Cost: hanya toko yg sudah Tutup Shift/lapor vs Semua 10 Toko"
-                          >
-                            {fixedCostScope === 'active_only'
-                              ? `${activeExecutiveSummary.reportedBranchCount}/${activeExecutiveSummary.targetCount} Toko`
-                              : `Semua ${activeExecutiveSummary.targetCount}`}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleChangeFixedCostScope(fixedCostScope === 'active_only' ? 'all_branches' : 'active_only')}
+                          className={`text-[8.5px] font-bold px-1.5 py-0.5 rounded-full border transition-all cursor-pointer ${
+                            fixedCostScope === 'active_only'
+                              ? 'bg-blue-500/20 text-blue-200 border-blue-400/40 hover:bg-blue-500/30'
+                              : 'bg-white/10 text-white/80 border-white/20 hover:bg-white/20'
+                          }`}
+                          title="Klik untuk beralih hitung Fixed Cost: hanya toko yg sudah Tutup Shift/lapor vs Semua"
+                        >
+                          {fixedCostScope === 'active_only'
+                            ? `${activeExecutiveSummary.reportedBranchCount}/${activeExecutiveSummary.targetCount} Toko`
+                            : `Semua ${activeExecutiveSummary.targetCount}`}
+                        </button>
                       </div>
                     </div>
                     <div className={`text-base sm:text-lg xl:text-xl font-mono font-extrabold mt-1.5 tabular-nums tracking-tight break-words ${
@@ -1775,11 +1777,11 @@ export default function AdminDashboardPage() {
                     </div>
                   </div>
                   <span className="text-[10px] text-white/60 block mt-2">
-                    {activeExecutiveSummary.isAll && fixedCostScope === 'active_only' && activeExecutiveSummary.reportedBranchCount === 0
-                      ? `Menunggu cabang Tutup Shift (0/${activeExecutiveSummary.targetCount} Toko)`
+                    {fixedCostScope === 'active_only' && activeExecutiveSummary.reportedBranchCount === 0
+                      ? `Menunggu kasir Tutup Shift (0/${activeExecutiveSummary.targetCount} Toko)`
                       : activeExecutiveSummary.fixedCost === 0
                       ? '✓ Sewa & utilitas bulan ini lunas dibayar Boss (Omzet utuh)'
-                      : activeExecutiveSummary.isAll && fixedCostScope === 'active_only'
+                      : fixedCostScope === 'active_only'
                       ? `Dihitung dari ${activeExecutiveSummary.reportedBranchCount}/${activeExecutiveSummary.targetCount} toko yg sudah lapor/tutup`
                       : fixedCostDeductionMode === 'kas_riil'
                       ? `Sisa beban toko belum lunas (${activeExecutiveSummary.fullySettledBranchCount}/${activeExecutiveSummary.fixedCostSourceCount} Toko Lunas)`
