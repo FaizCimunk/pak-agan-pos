@@ -1066,7 +1066,8 @@ export default function AdminDashboardPage() {
       const hasClosedShift = shiftList.some(
         s => s.status === 'closed' && isBranchMatch(s.cabang_id, cabang.id) && getShiftOperationalDate(s) === targetDate
       );
-      const hasDailyReportActivity = hasClosedShift || omzetKotor > 0 || stafHadirCount > 0 || totalBelanjaLaci > 0;
+      // Fixed Cost mode X/10 Toko hanya aktif setelah kasir cabang benar-benar Tutup Shift / ada omzet (tidak memotong duluan saat baru ACC absen/belanja siang hari)
+      const hasDailyReportActivity = hasClosedShift || omzetKotor > 0;
 
       // Total Potongan Harian = Fixed Cost Efektif + Gaji Karyawan + HPP Bahan + Belanja Laci Toko + Kerugian Tutup Buku
       const totalPotongan = effectiveFixedCost + totalGajiKaryawan + totalHppBahan + totalBelanjaLaci + totalKerugianTutupBuku;
@@ -1833,7 +1834,7 @@ export default function AdminDashboardPage() {
                       : activeExecutiveSummary.fixedCost === 0
                       ? '✓ Sewa & utilitas bulan ini lunas dibayar Boss (Omzet utuh)'
                       : fixedCostScope === 'active_only'
-                      ? `Dihitung dari ${activeExecutiveSummary.reportedBranchCount}/${activeExecutiveSummary.targetCount} toko yg sudah lapor/tutup`
+                      ? `Dihitung dari ${activeExecutiveSummary.reportedBranchCount}/${activeExecutiveSummary.targetCount} toko yg sudah Tutup Shift`
                       : fixedCostDeductionMode === 'kas_riil'
                       ? `Sisa beban toko belum lunas (${activeExecutiveSummary.fullySettledBranchCount}/${activeExecutiveSummary.fixedCostSourceCount} Toko Lunas)`
                       : 'Sewa, Wi-Fi, Sampah (/30 hr)'}
