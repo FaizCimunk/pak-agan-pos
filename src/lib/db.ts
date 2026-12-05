@@ -60,6 +60,7 @@ import { hashPin, parseCustomFixedCosts, serializeCustomFixedCosts, toWibDateStr
 const STORAGE_KEYS = {
   CABANG: 'pak_agan_cabang_v5_demo_week',
   MENU: 'pak_agan_menu_v5_demo_week',
+  KATEGORI: 'pak_agan_kategori_v1',
   KARYAWAN: 'pak_agan_karyawan_v5_demo_week',
   SHIFTS: 'pak_agan_shifts_v5_demo_week',
   TRANSAKSI: 'pak_agan_transaksi_v5_demo_week',
@@ -77,6 +78,65 @@ const STORAGE_KEYS = {
   DELETED_KARYAWAN: 'pakagan_deleted_karyawan_v2',
   REKAP_HARIAN: 'pak_agan_rekap_penjualan_harian_v1',
 };
+
+const STANDALONE_OFFLINE_FLAG = 'pakagan_pos_standalone_offline_v1';
+const CABANG_SYNCED_FLAG = 'pakagan_cabang_synced_from_d1_v1';
+export const DEFAULT_OWNER_WHATSAPP = '081398431313';
+export const OWNER_WHATSAPP_STORAGE_KEY = 'pakagan_owner_wa_phone_v1';
+export const OFFLINE_CASHIER_NAME_KEY = 'pakagan_offline_cashier_name_v1';
+
+export function isStandaloneOfflineMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (
+      localStorage.getItem(STANDALONE_OFFLINE_FLAG) === '1' ||
+      sessionStorage.getItem(STANDALONE_OFFLINE_FLAG) === '1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function setStandaloneOfflineMode(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (enabled) {
+      localStorage.setItem(STANDALONE_OFFLINE_FLAG, '1');
+      sessionStorage.setItem(STANDALONE_OFFLINE_FLAG, '1');
+    } else {
+      localStorage.removeItem(STANDALONE_OFFLINE_FLAG);
+      sessionStorage.removeItem(STANDALONE_OFFLINE_FLAG);
+    }
+    window.dispatchEvent(new Event('pak_agan_db_updated'));
+  } catch {}
+}
+
+export function isCabangSyncedFromServer(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(CABANG_SYNCED_FLAG) === '1';
+  } catch {
+    return false;
+  }
+}
+
+const STANDALONE_ISOLATED_PREFIXES = [
+  STORAGE_KEYS.SHIFTS,
+  STORAGE_KEYS.TRANSAKSI,
+  STORAGE_KEYS.EXPENSES,
+  STORAGE_KEYS.ABSENSI,
+  STORAGE_KEYS.REKAP_HARIAN,
+  STORAGE_KEYS.OPEN_BILLS,
+  STORAGE_KEYS.ACTIVE_SHIFT_PREFIX,
+];
+
+function resolveStorageKey(key: string): string {
+  if (!isStandaloneOfflineMode()) return key;
+  if (STANDALONE_ISOLATED_PREFIXES.some(p => key === p || key.startsWith(p))) {
+    return `${key}__standalone_offline`;
+  }
+  return key;
+}
 
 const PRESERVED_D1_BACKUP_KEY = 'pak_agan_pre_d1_snapshot_v1';
 
@@ -116,7 +176,7 @@ function freezeBrowserCacheIfNeeded(): void {
 function loadLocal<T>(key: string, defaultVal: T): T {
   if (typeof window === 'undefined') return defaultVal;
   try {
-    const item = localStorage.getItem(key);
+    const item = localStorage.getItem(resolveStorageKey(key));
     return item ? JSON.parse(item) : defaultVal;
   } catch (e) {
     return defaultVal;
@@ -126,7 +186,7 @@ function loadLocal<T>(key: string, defaultVal: T): T {
 function saveLocalCache<T>(key: string, val: T): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(key, JSON.stringify(val));
+    localStorage.setItem(resolveStorageKey(key), JSON.stringify(val));
   } catch (e) {
     console.warn('Gagal menyimpan cache ke localStorage:', e);
   }
@@ -135,7 +195,7 @@ function saveLocalCache<T>(key: string, val: T): void {
 function saveLocal<T>(key: string, val: T): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(key, JSON.stringify(val));
+    localStorage.setItem(resolveStorageKey(key), JSON.stringify(val));
     // Trigger storage event for cross-tab synchronization
     window.dispatchEvent(new Event('pak_agan_db_updated'));
   } catch (e) {
@@ -647,10 +707,14 @@ export function syncCabangNamesToMap(cabangs: Array<{ id?: string; uuid?: string
 }
 
 export class PosDatabase {
+  private isCloudAllowed(forceOfflineOnly?: boolean): boolean {
+    return Boolean(isSupabaseConfigured && supabase && !forceOfflineOnly && !isStandaloneOfflineMode());
+  }
+
   // --------------------------------------------------------------------------
   // CABANG (10 CABANG RESMI)
   // --------------------------------------------------------------------------
-  async getCabangList(): Promise<Cabang[]> {
+  async getCabangList(options?: { offlineOnly?: boolean }): Promise<Cabang[]> {
     freezeBrowserCacheIfNeeded();
     const hydrateCabangList = (items: Cabang[]): Cabang[] =>
       items.map(c => ({
@@ -658,7 +722,7 @@ export class PosDatabase {
         biaya_lain_items: parseCustomFixedCosts(c),
       }));
 
-    if (isSupabaseConfigured && supabase) {
+    if (this.isCloudAllowed(options?.offlineOnly) && supabase) {
       try {
         const { data, error } = await withQueryTimeout(
           supabase.from('cabang').select('*').order('nomor', { ascending: true })
@@ -667,6 +731,11 @@ export class PosDatabase {
           syncCabangNamesToMap(data);
           const hydrated = hydrateCabangList(data);
           saveLocalCache(STORAGE_KEYS.CABANG, hydrated);
+          if (typeof window !== 'undefined') {
+            try {
+              localStorage.setItem(CABANG_SYNCED_FLAG, '1');
+            } catch {}
+          }
           return hydrated;
         }
       } catch (e) {
@@ -687,8 +756,8 @@ export class PosDatabase {
     return hydrateCabangList(local);
   }
 
-  async getAllCabang(): Promise<Cabang[]> {
-    return this.getCabangList();
+  async getAllCabang(options?: { offlineOnly?: boolean }): Promise<Cabang[]> {
+    return this.getCabangList(options);
   }
 
   async getCabangById(id: string): Promise<Cabang | undefined> {
@@ -813,26 +882,33 @@ export class PosDatabase {
   // MENU & KATALOG HERBAL RESMI (READ ONLY DI TABLET, MANAGED DI PUSAT)
   // --------------------------------------------------------------------------
   async getKategoriList(): Promise<KategoriMenu[]> {
-    if (isSupabaseConfigured && supabase) {
+    if (this.isCloudAllowed() && supabase) {
       try {
-        const { data, error } = await supabase.from('kategori_menu').select('*').order('urutan', { ascending: true });
-        if (!error && data && data.length > 0) return data;
+        const { data, error } = await withQueryTimeout(
+          supabase.from('kategori_menu').select('*').order('urutan', { ascending: true })
+        );
+        if (!error && data && data.length > 0) {
+          saveLocalCache(STORAGE_KEYS.KATEGORI, data);
+          return data;
+        }
       } catch (e) {
         console.warn('Fallback to local kategori:', e);
       }
     }
-    return INITIAL_KATEGORI;
+    return loadLocal<KategoriMenu[]>(STORAGE_KEYS.KATEGORI, INITIAL_KATEGORI);
   }
 
   async getMenuList(): Promise<MenuItem[]> {
     freezeBrowserCacheIfNeeded();
-    const localMenus = loadLocal<MenuItem[]>(STORAGE_KEYS.MENU, isSupabaseConfigured ? [] : INITIAL_MENU);
-    if (isSupabaseConfigured && supabase) {
+    const localMenus = loadLocal<MenuItem[]>(STORAGE_KEYS.MENU, INITIAL_MENU);
+    if (this.isCloudAllowed() && supabase) {
       try {
-        const { data, error } = await supabase
-          .from('menu')
-          .select('*, kategori:kategori_menu(nama)')
-          .order('created_at', { ascending: true });
+        const { data, error } = await withQueryTimeout(
+          supabase
+            .from('menu')
+            .select('*, kategori:kategori_menu(nama)')
+            .order('created_at', { ascending: true })
+        );
         if (!error && Array.isArray(data) && data.length > 0) {
           const mapped: MenuItem[] = data.map(item => decodeMenuRecord(item));
           saveLocal(STORAGE_KEYS.MENU, mapped);
@@ -842,7 +918,8 @@ export class PosDatabase {
         console.warn('Fallback to local menu data:', e);
       }
     }
-    return localMenus.map(item => decodeMenuRecord(item));
+    const fallbackMenus = localMenus.length > 0 ? localMenus : INITIAL_MENU;
+    return fallbackMenus.map(item => decodeMenuRecord(item));
   }
 
   async saveMenu(item: Partial<MenuItem>): Promise<MenuItem> {
@@ -1049,10 +1126,10 @@ export class PosDatabase {
       .filter(k => !isKaryawanMarkedDeleted(k));
   }
 
-  async getAllKaryawan(): Promise<Karyawan[]> {
+  async getAllKaryawan(options?: { offlineOnly?: boolean }): Promise<Karyawan[]> {
     freezeBrowserCacheIfNeeded();
     const local = loadLocal<Karyawan[]>(STORAGE_KEYS.KARYAWAN, INITIAL_KARYAWAN);
-    if (isSupabaseConfigured && supabase) {
+    if (this.isCloudAllowed(options?.offlineOnly) && supabase) {
       try {
         const { data, error } = await withQueryTimeout(
           supabase
@@ -1126,7 +1203,11 @@ export class PosDatabase {
     return { valid: Boolean(kar.pin_hash && kar.pin_hash === hashed), karyawan: kar };
   }
 
-  async authenticateUser(identifier: string, inputPassword: string): Promise<{ success: boolean; user?: Karyawan; message?: string }> {
+  async authenticateUser(
+    identifier: string,
+    inputPassword: string,
+    options?: { offlineOnly?: boolean }
+  ): Promise<{ success: boolean; user?: Karyawan; message?: string }> {
     const cleanId = identifier.trim().toLowerCase();
     const cleanPassword = inputPassword.trim();
 
@@ -1158,8 +1239,8 @@ export class PosDatabase {
       return { success: true, user: masterUser };
     }
 
-    // 1. CEK KREDENSIAL KASIR TOKO CABANG (WAJIB SAMA PERSIS DENGAN USERNAME & PASSWORD DARI PUSAT)
-    const cabangList = await this.getAllCabang();
+    // 1. CEK KREDENSIAL KASIR TOKO CABANG (WAJIB SAMA PERSIS DENGAN USERNAME & PASSWORD DARI PUSAT / CACHE OFFLINE)
+    const cabangList = await this.getAllCabang({ offlineOnly: options?.offlineOnly });
     const matchedBranch = cabangList.find(c => {
       const uKasir = (c.kasir_username || '').toLowerCase().trim();
       return Boolean(uKasir && uKasir === cleanId);
@@ -1209,7 +1290,7 @@ export class PosDatabase {
     }
 
     // 2. CEK KREDENSIAL OWNER / KARYAWAN (FLEKSIBEL & PRAKTIS)
-    const list = await this.getAllKaryawan();
+    const list = await this.getAllKaryawan({ offlineOnly: options?.offlineOnly });
     const user = list.find(k => {
       const uName = (k.username || '').toLowerCase().trim();
       return Boolean(uName && uName === cleanId);
@@ -1778,7 +1859,7 @@ export class PosDatabase {
   async getAbsensiList(karyawanId?: string, cabangId?: string, tanggal?: string): Promise<Absensi[]> {
     let cloudList: Absensi[] = [];
     let cloudFetchOk = false;
-    if (isSupabaseConfigured && supabase) {
+    if (this.isCloudAllowed() && supabase) {
       try {
         let query = supabase
           .from('absensi')
@@ -1803,7 +1884,7 @@ export class PosDatabase {
         console.warn('Fallback to local absensi:', e);
       }
     }
-    const defaultLocal = isSupabaseConfigured ? [] : INITIAL_ABSENSI;
+    const defaultLocal = (isSupabaseConfigured || isStandaloneOfflineMode()) ? [] : INITIAL_ABSENSI;
     const all = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, defaultLocal).map(a =>
       this.decodeAbsensiRecord(a)
     );
@@ -1920,7 +2001,8 @@ export class PosDatabase {
       approved_at?: string;
     }[]
   ): Promise<boolean> {
-    const all = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, INITIAL_ABSENSI);
+    const defaultAbs = (isSupabaseConfigured || isStandaloneOfflineMode()) ? [] : INITIAL_ABSENSI;
+    const all = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, defaultAbs);
 
     for (const item of entries) {
       const upahMultiplier = item.status === 'hadir' ? 1 : item.status === 'setengah_hari' ? 0.5 : 0;
@@ -1961,7 +2043,7 @@ export class PosDatabase {
 
     saveLocal(STORAGE_KEYS.ABSENSI, all);
 
-    if (isSupabaseConfigured && supabase) {
+    if (this.isCloudAllowed() && supabase) {
       const syncedOk = await this.syncAbsensiEntriesToCloud(entries);
       if (!syncedOk && entries.length > 0) {
         const first = entries[0];
@@ -1989,7 +2071,8 @@ export class PosDatabase {
   ): Promise<boolean> {
     const nowIso = new Date().toISOString();
     const approver = meta.approvedBy || 'Pak Agan (Owner)';
-    const all = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, INITIAL_ABSENSI);
+    const defaultAbs = (isSupabaseConfigured || isStandaloneOfflineMode()) ? [] : INITIAL_ABSENSI;
+    const all = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, defaultAbs);
 
     for (const rec of records) {
       const idx = all.findIndex(
@@ -2197,8 +2280,8 @@ export class PosDatabase {
   private async closeStaleShiftSilently(shift: Shift): Promise<void> {
     const branchUuid = getBranchUuid(shift.cabang_id) || shift.cabang_id;
     if (typeof window !== 'undefined') {
-      localStorage.removeItem(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + shift.cabang_id);
-      localStorage.removeItem(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + branchUuid);
+      localStorage.removeItem(resolveStorageKey(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + shift.cabang_id));
+      localStorage.removeItem(resolveStorageKey(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + branchUuid));
     }
 
     const closeTime = new Date().toISOString();
@@ -2220,7 +2303,7 @@ export class PosDatabase {
       saveLocal(STORAGE_KEYS.SHIFTS, updatedShifts);
     }
 
-    if (isSupabaseConfigured && supabase && isValidUuid(shift.id)) {
+    if (this.isCloudAllowed() && supabase && isValidUuid(shift.id)) {
       try {
         await supabase
           .from('shift')
@@ -2289,7 +2372,7 @@ export class PosDatabase {
 
     // 2. Periksa cloud D1 hanya untuk shift milik perangkat ini sendiri (atau legacy tanpa marker device);
     //    shift milik HP/perangkat lain TIDAK boleh diambil alih oleh HP ini.
-    if (isSupabaseConfigured && supabase && branchUuid) {
+    if (this.isCloudAllowed() && supabase && branchUuid) {
       try {
         const myDeviceUid = getOrCreateDeviceUid();
         const closedIdsLocal = new Set(shifts.filter(s => s.status === 'closed').map(s => s.id));
@@ -2362,7 +2445,7 @@ export class PosDatabase {
    */
   async checkOtherDeviceOpenShift(cabangId: string): Promise<{ conflict: boolean; shift?: Shift }> {
     const branchUuid = getBranchUuid(cabangId) || cabangId;
-    if (!isSupabaseConfigured || !supabase || !branchUuid || isNavigatorOffline()) {
+    if (!this.isCloudAllowed() || !supabase || !branchUuid || isNavigatorOffline()) {
       return { conflict: false };
     }
 
@@ -2502,8 +2585,8 @@ export class PosDatabase {
     saveLocalCache(STORAGE_KEYS.SHIFTS, shifts);
 
     // Kirim 1 penanda ringan status 'open' ke D1 agar HP ke-2 otomatis ketolak jika mencoba buka shift ganda
-    // (jika offline saat buka shift, antrekan di IndexedDB untuk dikirim saat sinyal kembali)
-    if (isSupabaseConfigured && supabase) {
+    // (jika offline saat buka shift, antrekan di IndexedDB untuk dikirim saat sinyal kembali — mode offline penuh tidak pernah antre ke server)
+    if (this.isCloudAllowed() && supabase) {
       const syncedOpen = await this.syncOpenShiftToCloud(newShift, karUuid);
       if (!syncedOpen) {
         await queueOfflineOp({
@@ -2516,8 +2599,8 @@ export class PosDatabase {
       }
     }
 
-    // Catat presensi masuk hanya pada mode demo lokal (pada mode cloud D1, presensi riil dikirim dari menu Presensi Staf)
-    if (!isSupabaseConfigured) {
+    // Catat presensi masuk hanya pada mode demo lokal (pada mode cloud D1 & standalone offline, presensi dicatat di Presensi Staf)
+    if (!isSupabaseConfigured && !isStandaloneOfflineMode()) {
       try {
         const now = new Date();
         const jamMasukAktual = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -2778,8 +2861,8 @@ export class PosDatabase {
     // Remove active shift
     const branchUuid = getBranchUuid(cabangId) || cabangId;
     if (typeof window !== 'undefined') {
-      localStorage.removeItem(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + cabangId);
-      localStorage.removeItem(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + branchUuid);
+      localStorage.removeItem(resolveStorageKey(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + cabangId));
+      localStorage.removeItem(resolveStorageKey(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + branchUuid));
     }
 
     // Update archive
@@ -2874,7 +2957,8 @@ export class PosDatabase {
     }
 
     // Sync ringkasan Tutup Shift (+ rekap harian anti-timpa) ke Cloudflare D1; antrekan jika offline
-    if (isSupabaseConfigured && supabase && isValidUuid(closedShift.id)) {
+    // Pada Mode Offline Penuh, TIDAK mengirim & TIDAK mengantrekan apapun ke server pusat
+    if (this.isCloudAllowed() && supabase && isValidUuid(closedShift.id)) {
       const syncedOk = await this.syncCloseShiftToCloud(closedShift, shiftRekapDelta);
       if (!syncedOk) {
         await queueOfflineOp({
@@ -2892,7 +2976,7 @@ export class PosDatabase {
       const now = new Date();
       const jamPulangAktual = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const todayDate = this.getWibDateString(active.waktu_buka || now);
-      const absensiList = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, isSupabaseConfigured ? [] : INITIAL_ABSENSI);
+      const absensiList = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, (isSupabaseConfigured || isStandaloneOfflineMode()) ? [] : INITIAL_ABSENSI);
       const existingAbs = absensiList.find(a => a.karyawan_id === active.karyawan_id && a.tanggal === todayDate);
       if (existingAbs) {
         existingAbs.jam_pulang = jamPulangAktual;
@@ -2918,8 +3002,8 @@ export class PosDatabase {
     // Bersihkan juga dari active shift jika shift ini tersimpan sebagai aktif
     for (const c of CABANG_MAP_INFO) {
       if (typeof window !== 'undefined') {
-        const keyUuid = STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + c.uuid;
-        const keyId = STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + c.id;
+        const keyUuid = resolveStorageKey(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + c.uuid);
+        const keyId = resolveStorageKey(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + c.id);
         try {
           const raw = localStorage.getItem(keyUuid) || localStorage.getItem(keyId);
           if (raw && raw.includes(shiftId)) {
@@ -2932,7 +3016,7 @@ export class PosDatabase {
       }
     }
 
-    if (isSupabaseConfigured && supabase && isValidUuid(shiftId)) {
+    if (this.isCloudAllowed() && supabase && isValidUuid(shiftId)) {
       try {
         await supabase.from('shift').delete().eq('id', shiftId);
       } catch (e) {
@@ -2957,7 +3041,7 @@ export class PosDatabase {
     }
   ): Promise<Shift[]> {
     let cloudShifts: any[] = [];
-    if (isSupabaseConfigured && supabase) {
+    if (this.isCloudAllowed() && supabase) {
       try {
         let query = supabase.from('shift').select('*').order('waktu_buka', { ascending: false }).range(0, 999);
         if (cabangId && cabangId !== 'all') {
@@ -3246,7 +3330,7 @@ export class PosDatabase {
     }
   ): Promise<Transaksi[]> {
     let cloudList: Transaksi[] = [];
-    if (isSupabaseConfigured && supabase) {
+    if (this.isCloudAllowed() && supabase) {
       try {
         const pageSize = Math.min(Math.max(options?.pageSize || 1000, 100), 1000);
         const hasDateRange = Boolean(options?.startIso || options?.endIso);
@@ -3287,7 +3371,7 @@ export class PosDatabase {
       }
     }
 
-    const defaultLocal = isSupabaseConfigured ? [] : INITIAL_TRANSAKSI;
+    const defaultLocal = (isSupabaseConfigured || isStandaloneOfflineMode()) ? [] : INITIAL_TRANSAKSI;
     const local = loadLocal<Transaksi[]>(STORAGE_KEYS.TRANSAKSI, defaultLocal);
 
     // Gabungkan cloud dan local dengan deduplikasi berdasar invoice_no atau id
@@ -3352,7 +3436,8 @@ export class PosDatabase {
     }
 
     // Simpan ke storage lokal perangkat untuk offline-first resilience (anti-duplikat UUID)
-    const all = loadLocal<Transaksi[]>(STORAGE_KEYS.TRANSAKSI, INITIAL_TRANSAKSI);
+    const defaultLocalTrx = (isSupabaseConfigured || isStandaloneOfflineMode()) ? [] : INITIAL_TRANSAKSI;
+    const all = loadLocal<Transaksi[]>(STORAGE_KEYS.TRANSAKSI, defaultLocalTrx);
     const existingIdx = all.findIndex(t => t.id === trx.id);
     if (existingIdx >= 0) {
       all[existingIdx] = trx;
@@ -3478,7 +3563,7 @@ export class PosDatabase {
   // APPROVAL CENTER: BELANJA & KASBON
   // --------------------------------------------------------------------------
   getPengeluaranListCached(cabangId?: string): PengeluaranKasbon[] {
-    const defaultLocal = isSupabaseConfigured ? [] : INITIAL_EXPENSES;
+    const defaultLocal = (isSupabaseConfigured || isStandaloneOfflineMode()) ? [] : INITIAL_EXPENSES;
     const all = loadLocal<PengeluaranKasbon[]>(STORAGE_KEYS.EXPENSES, defaultLocal)
       .map(exp => ({
         ...exp,
@@ -3495,7 +3580,7 @@ export class PosDatabase {
   async getPengeluaranList(cabangId?: string): Promise<PengeluaranKasbon[]> {
     let cloudExpenses: PengeluaranKasbon[] = [];
     let cloudFetchOk = false;
-    if (isSupabaseConfigured && supabase) {
+    if (this.isCloudAllowed() && supabase) {
       try {
         let query = supabase
           .from('pengeluaran_kasbon')
@@ -3601,21 +3686,28 @@ export class PosDatabase {
       ? item.menu_id 
       : (item.menu_id && MENU_UUID_MAP[item.menu_id]) || null;
 
+    const standaloneOffline = isStandaloneOfflineMode();
     const newItem: PengeluaranKasbon = {
       ...item,
       id: newId,
       cabang_id: branchUuid,
       cabang_nama: item.cabang_nama || getBranchName(branchUuid),
-      status: 'pending',
+      status: standaloneOffline ? 'approved' : 'pending',
+      metode_pencairan: standaloneOffline ? (item.metode_pencairan || 'laci') : item.metode_pencairan,
+      approved_by: standaloneOffline ? 'Catatan Lokal (Mode Offline)' : undefined,
+      approved_at: standaloneOffline ? new Date().toISOString() : undefined,
       is_settled: false,
       tanggal: item.tanggal || new Date().toISOString(),
     };
 
-    const all = loadLocal<PengeluaranKasbon[]>(STORAGE_KEYS.EXPENSES, isSupabaseConfigured ? [] : INITIAL_EXPENSES);
+    const all = loadLocal<PengeluaranKasbon[]>(
+      STORAGE_KEYS.EXPENSES,
+      (isSupabaseConfigured || standaloneOffline) ? [] : INITIAL_EXPENSES
+    );
     all.unshift(newItem);
     saveLocalCache(STORAGE_KEYS.EXPENSES, all);
 
-    if (isSupabaseConfigured && supabase) {
+    if (this.isCloudAllowed() && supabase) {
       const insertPayload = {
         id: newId,
         cabang_id: branchUuid,
@@ -5989,7 +6081,10 @@ export class PosDatabase {
     }
 
     const runner = async (): Promise<{ syncedCount: number; remainingCount: number }> => {
-      if (isNavigatorOffline() || !isSupabaseConfigured || !supabase) {
+      if (isStandaloneOfflineMode() || isNavigatorOffline() || !isSupabaseConfigured || !supabase) {
+        if (isStandaloneOfflineMode()) {
+          return { syncedCount: 0, remainingCount: 0 };
+        }
         const [ops, trxs] = await Promise.all([getPendingOps(), getPendingTransactions()]);
         return { syncedCount: 0, remainingCount: ops.length + trxs.length };
       }
@@ -6073,7 +6168,7 @@ export class PosDatabase {
     let cloudTableReady = false;
     let cloudList: RekapPenjualanHarian[] = [];
 
-    if (isSupabaseConfigured && supabase) {
+    if (this.isCloudAllowed() && supabase) {
       try {
         let query = supabase
           .from('rekap_penjualan_harian')

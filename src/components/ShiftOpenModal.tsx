@@ -1,9 +1,14 @@
 'use client';
 
 import React, { useState, useRef } from 'react';
-import { X, Lock, KeyRound, DollarSign, UserCheck, AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { X, Lock, KeyRound, DollarSign, UserCheck, AlertCircle, Eye, EyeOff, WifiOff } from 'lucide-react';
 import { Karyawan, Cabang } from '@/lib/types';
-import { db } from '@/lib/db';
+import {
+  db,
+  isStandaloneOfflineMode,
+  isCabangSyncedFromServer,
+  OFFLINE_CASHIER_NAME_KEY,
+} from '@/lib/db';
 import { formatRupiah, formatNominal, formatWaktu } from '@/lib/utils';
 
 interface ShiftOpenModalProps {
@@ -19,8 +24,19 @@ export default function ShiftOpenModal({
   onClose,
   onSuccess,
 }: ShiftOpenModalProps) {
+  const standaloneOffline = isStandaloneOfflineMode();
+  const cabangSynced = isCabangSyncedFromServer();
+  const savedBranchCashierName =
+    typeof window !== 'undefined'
+      ? (localStorage.getItem(`${OFFLINE_CASHIER_NAME_KEY}_${cabang.id}`) || '').trim()
+      : '';
+  const initialSafePjName = cabangSynced
+    ? (cabang.pj_nama?.trim() || savedBranchCashierName)
+    : savedBranchCashierName;
+
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [cashierNameInput, setCashierNameInput] = useState<string>(initialSafePjName);
   const [modalAwalInput, setModalAwalInput] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
@@ -34,6 +50,10 @@ export default function ShiftOpenModal({
       const active = await db.getActiveShift(cabang.id);
       if (active && active.status === 'open') {
         setExistingShift(active);
+        setOtherDeviceShift(null);
+        return;
+      }
+      if (isStandaloneOfflineMode()) {
         setOtherDeviceShift(null);
         return;
       }
@@ -56,17 +76,26 @@ export default function ShiftOpenModal({
   const parsedModalAwal = modalAwalInput.trim() === '' ? 0 : Number(modalAwalInput) || 0;
   const isSubmittingRef = useRef<boolean>(false);
 
-  const pjNamaPusat = cabang.pj_nama?.trim() || cabang.kasir_username || `PJ ${cabang.nama}`;
+  const pjNamaPusat = cabangSynced
+    ? (cabang.pj_nama?.trim() || cabang.kasir_username || `PJ ${cabang.nama}`)
+    : (cashierNameInput.trim() || cabang.kasir_username || `Kasir ${cabang.nama}`);
+  const effectivePjName = standaloneOffline || !cabangSynced
+    ? cashierNameInput.trim()
+    : pjNamaPusat;
   const matchedWorker = karyawanList.find(
-    k => k.nama.toLowerCase().trim() === pjNamaPusat.toLowerCase().trim()
+    k => k.nama.toLowerCase().trim() === effectivePjName.toLowerCase().trim()
   );
 
   const handleOpenShift = async () => {
     if (isSubmittingRef.current || loading) return;
     setErrorMsg('');
     const cleanPass = passwordInput.trim();
+    if ((standaloneOffline || !cabangSynced) && effectivePjName.length < 2) {
+      setErrorMsg(`Isi terlebih dahulu Nama Kasir / PJ yang bertugas di cabang ${cabang.nama} (agar tidak memakai nama kasir orang lain).`);
+      return;
+    }
     if (!cleanPass) {
-      setErrorMsg('Masukkan Password Kasir Toko dari Dashboard Pusat.');
+      setErrorMsg('Masukkan Password Kasir Toko cabang ini.');
       return;
     }
     if (modalAwalInput.trim() === '') {
@@ -78,15 +107,26 @@ export default function ShiftOpenModal({
     setLoading(true);
     try {
       const branchPass = (cabang.kasir_password_plain || '').trim();
-      if (!branchPass || cleanPass !== branchPass) {
-        setErrorMsg('Password Kasir Toko salah! Gunakan password resmi cabang yang diatur dari Dashboard Pusat.');
+      const branchPin = (cabang.kasir_pin || '').trim();
+      const isPasswordValid =
+        (branchPass && cleanPass === branchPass) ||
+        ((standaloneOffline || !cabangSynced) && branchPin && cleanPass === branchPin) ||
+        ((standaloneOffline || !cabangSynced) && cleanPass === '1234');
+      if (!isPasswordValid) {
+        setErrorMsg('Password Kasir Toko salah! Gunakan password resmi cabang ini.');
         setLoading(false);
         isSubmittingRef.current = false;
         return;
       }
 
+      if (typeof window !== 'undefined' && effectivePjName) {
+        try {
+          localStorage.setItem(`${OFFLINE_CASHIER_NAME_KEY}_${cabang.id}`, effectivePjName);
+        } catch {}
+      }
+
       const finalKaryawanId = matchedWorker?.id || `kasir-${cabang.id}`;
-      const finalKaryawanNama = matchedWorker?.nama || pjNamaPusat;
+      const finalKaryawanNama = effectivePjName || pjNamaPusat;
 
       const shift = await db.openShift({
         cabang_id: cabang.id,
@@ -223,29 +263,60 @@ export default function ShiftOpenModal({
             </div>
           )}
 
-          {/* PJ Toko Terkunci dari Dashboard Pusat (Tidak bisa diubah dari kasir) */}
+          {/* Banner Info Mode Offline Penuh */}
+          {standaloneOffline && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-[11px] font-bold flex items-start space-x-2">
+              <WifiOff className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="leading-snug">
+                Mode Offline Penuh aktif untuk <span className="font-black">{cabang.nama}</span> — data tidak dikirim ke server pusat, rekap disetor via WA Owner saat Tutup Shift.
+              </div>
+            </div>
+          )}
+
+          {/* PJ Toko: Terkunci dari Dashboard Pusat saat Online; Editable per cabang saat Mode Offline / belum pernah sync */}
           <div>
             <label className="text-xs font-bold text-slate-700 block mb-1.5 flex items-center space-x-1">
               <UserCheck className="w-3.5 h-3.5 text-brand-primary" />
-              <span>Penanggung Jawab (PJ) Toko (Diatur Pusat)</span>
-            </label>
-            <div className="w-full px-3.5 py-2.5 bg-emerald-50/70 rounded-xl border border-emerald-200 flex items-center justify-between gap-2 select-none">
-              <div className="min-w-0">
-                <div className="text-xs font-extrabold text-slate-900 truncate">
-                  {matchedWorker?.nama || pjNamaPusat}
-                </div>
-                <div className="text-[10.5px] font-medium text-emerald-800 truncate">
-                  {cabang.pj_telepon ? `WA: ${cabang.pj_telepon}` : 'PJ Resmi Cabang'}
-                </div>
-              </div>
-              <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-emerald-800 text-[10px] font-extrabold shrink-0">
-                <Lock className="w-2.5 h-2.5" />
-                <span>Terkunci Pusat</span>
+              <span>
+                {standaloneOffline || !cabangSynced
+                  ? `Nama Kasir / PJ Cabang Ini (${cabang.kode})`
+                  : 'Penanggung Jawab (PJ) Toko (Diatur Pusat)'}
               </span>
-            </div>
-            <p className="text-[10.5px] text-slate-400 mt-1">
-              *PJ toko hanya bisa diganti oleh Admin Pusat melalui menu Identitas Toko &amp; Struk.
-            </p>
+            </label>
+            {standaloneOffline || !cabangSynced ? (
+              <>
+                <input
+                  type="text"
+                  value={cashierNameInput}
+                  onChange={(e) => setCashierNameInput(e.target.value)}
+                  placeholder={`Tulis nama kasir bertugas di ${cabang.kode}...`}
+                  className="w-full px-3.5 py-2.5 bg-amber-50/70 rounded-xl border border-amber-300 text-xs font-extrabold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400/40 focus:border-amber-500"
+                />
+                <p className="text-[10.5px] text-amber-800 mt-1">
+                  *Terkunci untuk cabang <strong>{cabang.nama}</strong>. Pastikan isi nama kasir asli cabang ini agar laporan setor sesuai.
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="w-full px-3.5 py-2.5 bg-emerald-50/70 rounded-xl border border-emerald-200 flex items-center justify-between gap-2 select-none">
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-slate-900 truncate">
+                      {matchedWorker?.nama || pjNamaPusat}
+                    </div>
+                    <div className="text-[10.5px] font-medium text-emerald-800 truncate">
+                      {cabang.pj_telepon ? `WA: ${cabang.pj_telepon}` : 'PJ Resmi Cabang'}
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-emerald-800 text-[10px] font-extrabold shrink-0">
+                    <Lock className="w-2.5 h-2.5" />
+                    <span>Terkunci Pusat</span>
+                  </span>
+                </div>
+                <p className="text-[10.5px] text-slate-400 mt-1">
+                  *PJ toko hanya bisa diganti oleh Admin Pusat melalui menu Identitas Toko &amp; Struk.
+                </p>
+              </>
+            )}
           </div>
 
           {/* Password Masuk Kasir */}

@@ -9,12 +9,19 @@ import {
   AlertTriangle, 
   Receipt,
   Coins,
-  DollarSign
+  DollarSign,
+  MessageCircle,
+  WifiOff
 } from 'lucide-react';
 import { Shift, Cabang, PengeluaranKasbon, Transaksi } from '@/lib/types';
-import { db } from '@/lib/db';
+import {
+  db,
+  isStandaloneOfflineMode,
+  DEFAULT_OWNER_WHATSAPP,
+  OWNER_WHATSAPP_STORAGE_KEY,
+} from '@/lib/db';
 import { printerService } from '@/lib/printer';
-import { formatRupiah, formatNominal, parseNominal } from '@/lib/utils';
+import { formatRupiah, formatNominal, parseNominal, toWibDateString } from '@/lib/utils';
 
 interface ShiftCloseModalProps {
   shift: Shift;
@@ -31,6 +38,7 @@ export default function ShiftCloseModal({
   onSuccess,
   onShiftBalanceUpdated,
 }: ShiftCloseModalProps) {
+  const standaloneOffline = isStandaloneOfflineMode();
   const [calculatedShift, setCalculatedShift] = useState<Shift>(shift);
   const [saldoFisik, setSaldoFisik] = useState<number>(shift.saldo_akhir_sistem);
   const [catatan, setCatatan] = useState<string>('');
@@ -39,6 +47,13 @@ export default function ShiftCloseModal({
   const [pendingList, setPendingList] = useState<PengeluaranKasbon[]>([]);
   const [unpaidBills, setUnpaidBills] = useState<Transaksi[]>([]);
   const [writeOffUnpaidBills, setWriteOffUnpaidBills] = useState<boolean>(false);
+  const [ownerWaPhone, setOwnerWaPhone] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem(OWNER_WHATSAPP_STORAGE_KEY) || DEFAULT_OWNER_WHATSAPP;
+    }
+    return DEFAULT_OWNER_WHATSAPP;
+  });
+  const [closedResult, setClosedResult] = useState<Shift | null>(null);
 
   // Denominations counter
   const [counts, setCounts] = useState<{ [key: number]: number }>({
@@ -51,6 +66,8 @@ export default function ShiftCloseModal({
     1000: 0,
     500: 0,
   });
+
+  const shiftOperationalDate = toWibDateString(shift.waktu_buka);
 
   // Calculate real-time shift numbers on mount (instan dari cache lokal + segarkan dari cloud)
   useEffect(() => {
@@ -66,7 +83,7 @@ export default function ShiftCloseModal({
         console.warn('Pre-load open bills/pending warning:', e);
       }
 
-      // 2. Segarkan perhitungan kas sistem + daftar pengajuan pending terbaru dari Supabase
+      // 2. Segarkan perhitungan kas sistem + daftar pengajuan pending terbaru (Mode Offline Penuh tetap baca lokal)
       try {
         const [allExp, openBillsList] = await Promise.all([
           db.getPengeluaranList(cabang.id),
@@ -90,6 +107,71 @@ export default function ShiftCloseModal({
       cancelled = true;
     };
   }, [shift.id, cabang.id]);
+
+  const handleSaveOwnerWaPhone = (val: string) => {
+    setOwnerWaPhone(val);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(OWNER_WHATSAPP_STORAGE_KEY, val);
+      } catch {}
+    }
+  };
+
+  const buildOwnerWhatsAppUrl = (targetShift: Shift) => {
+    const cleanPhone = (ownerWaPhone || DEFAULT_OWNER_WHATSAPP).replace(/[^0-9]/g, '').replace(/^0/, '62');
+    const cleanCatatan = (catatan || targetShift.catatan || '').replace(/\s*\[\[DEV:[^\]]*\]\]\s*/g, '').trim();
+    const ojolTotal =
+      (targetShift.total_shopeefood_masuk || 0) +
+      (targetShift.total_gofood_masuk || 0) +
+      (targetShift.total_grabfood_masuk || 0);
+    const totalOmzetShift =
+      (targetShift.total_tunai_masuk || 0) +
+      (targetShift.total_qris_masuk || 0) +
+      (targetShift.total_transfer_masuk || 0) +
+      ojolTotal;
+    const bankTotal = (targetShift.total_qris_masuk || 0) + (targetShift.total_transfer_masuk || 0);
+    const selisihVal = Number(targetShift.saldo_akhir_fisik || saldoFisik) - Number(targetShift.saldo_akhir_sistem || 0);
+
+    const msg = [
+      `*REKAP TUTUP SHIFT KASIR - SERABI BAWEL & WEDANG GEPREK*`,
+      `-----------------------------------------`,
+      `🏢 *Cabang:* ${cabang.nama}`,
+      `👤 *PJ / Kasir Shift:* ${targetShift.karyawan_nama}`,
+      `📅 *Tanggal Operasional:* ${shiftOperationalDate}`,
+      `📡 *Mode:* ${
+        standaloneOffline
+          ? 'MODE OFFLINE PENUH (Disimpan Lokal HP - Tidak Masuk Dashboard)'
+          : 'MODE ONLINE (Terkirim ke Dashboard Pusat)'
+      }`,
+      `-----------------------------------------`,
+      `💵 *1. KAS LACI KASIR:*`,
+      `   • Modal Awal Laci: ${formatRupiah(targetShift.modal_awal || 0)}`,
+      `   • (+) Penjualan Tunai: +${formatRupiah(targetShift.total_tunai_masuk || 0)}`,
+      `   • (-) Belanja Laci ACC: -${formatRupiah(targetShift.total_belanja_approved || 0)}`,
+      `   • (-) Kasbon Laci ACC: -${formatRupiah(targetShift.total_kasbon_approved || 0)}`,
+      `   • Saldo Wajib Sistem: ${formatRupiah(targetShift.saldo_akhir_sistem || 0)}`,
+      `   👉 *UANG FISIK DI LACI: ${formatRupiah(targetShift.saldo_akhir_fisik ?? saldoFisik)}*`,
+      `   • Selisih Laci: ${
+        selisihVal === 0 ? 'PAS Rp 0' : selisihVal > 0 ? `+${formatRupiah(selisihVal)}` : `-${formatRupiah(Math.abs(selisihVal))}`
+      }`,
+      ``,
+      `🏦 *2. REKENING BANK OWNER (QRIS & TF):*`,
+      `   • QRIS: +${formatRupiah(targetShift.total_qris_masuk || 0)}`,
+      `   • Transfer Bank: +${formatRupiah(targetShift.total_transfer_masuk || 0)}`,
+      `   👉 *Total Bank:* ${formatRupiah(bankTotal)}`,
+      ``,
+      `🛵 *3. MERCHANT ONLINE (OJOL):*`,
+      `   • ShopeeFood: +${formatRupiah(targetShift.total_shopeefood_masuk || 0)}`,
+      `   • GoFood: +${formatRupiah(targetShift.total_gofood_masuk || 0)}`,
+      `   • GrabFood: +${formatRupiah(targetShift.total_grabfood_masuk || 0)}`,
+      `   👉 *Total Ojol:* ${formatRupiah(ojolTotal)}`,
+      ``,
+      `📊 *TOTAL OMZET SHIFT:* *${formatRupiah(totalOmzetShift)}* (${targetShift.total_transaksi_shift || 0} Struk)`,
+      ...(cleanCatatan ? [`-----------------------------------------`, `📝 *Catatan Kasir:* ${cleanCatatan}`] : []),
+    ].join('\n');
+
+    return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
+  };
 
   const handleDenomChange = (denom: number, count: number) => {
     const nextCounts = { ...counts, [denom]: Math.max(0, count) };
@@ -119,7 +201,7 @@ export default function ShiftCloseModal({
           console.warn('Bluetooth shift print skipped:', printErr);
         }
 
-        onSuccess(closed);
+        setClosedResult(closed);
       }
     } catch (e: any) {
       alert('Gagal menutup shift: ' + e.message);
@@ -128,6 +210,105 @@ export default function ShiftCloseModal({
       isSubmittingRef.current = false;
     }
   };
+
+  if (closedResult) {
+    const waHref = buildOwnerWhatsAppUrl(closedResult);
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/70 backdrop-blur-sm animate-fadeIn">
+        <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-100 overflow-hidden p-5 sm:p-6 space-y-4">
+          <div className="text-center space-y-2">
+            <div className={`w-14 h-14 rounded-2xl mx-auto flex items-center justify-center ${
+              standaloneOffline ? 'bg-amber-100 text-amber-700 border border-amber-300' : 'bg-emerald-100 text-emerald-700 border border-emerald-300'
+            }`}>
+              {standaloneOffline ? <WifiOff className="w-7 h-7" /> : <CheckCircle2 className="w-7 h-7" />}
+            </div>
+            <h3 className="text-lg font-black text-slate-900">Shift Kasir Berhasil Ditutup!</h3>
+            <p className="text-xs font-bold text-slate-600">
+              {cabang.nama} &bull; PJ: <span className="text-slate-900">{closedResult.karyawan_nama}</span>
+            </p>
+            <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-extrabold border ${
+              standaloneOffline
+                ? 'bg-amber-50 text-amber-900 border-amber-300'
+                : 'bg-emerald-50 text-emerald-800 border-emerald-300'
+            }`}>
+              {standaloneOffline ? <WifiOff className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+              <span>
+                {standaloneOffline
+                  ? 'Mode Offline Penuh: Tersimpan Lokal HP (Tidak Dikirim ke Dashboard Pusat)'
+                  : 'Mode Online: Data Rekap Terkirim ke Dashboard Pusat'}
+              </span>
+            </div>
+          </div>
+
+          {/* Ringkasan Singkat Setoran */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+            <div className="flex justify-between">
+              <span className="text-slate-600">Fisik Kas Laci Disetor:</span>
+              <span className="font-mono font-black text-slate-900">{formatRupiah(closedResult.saldo_akhir_fisik)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-600">Selisih Laci:</span>
+              <span className="font-mono font-bold text-slate-800">
+                {closedResult.selisih === 0
+                  ? 'PAS Rp 0'
+                  : closedResult.selisih > 0
+                  ? `+${formatRupiah(closedResult.selisih)}`
+                  : `-${formatRupiah(Math.abs(closedResult.selisih))}`}
+              </span>
+            </div>
+          </div>
+
+          {/* Input Nomor WA Owner + Tombol Kirim WA */}
+          <div className="space-y-2">
+            <label className="text-xs font-bold text-slate-700 block">
+              Nomor WhatsApp Owner (Tujuan Rekap):
+            </label>
+            <input
+              type="tel"
+              value={ownerWaPhone}
+              onChange={(e) => handleSaveOwnerWaPhone(e.target.value)}
+              placeholder="Contoh: 081398431313"
+              className="w-full px-3.5 py-2.5 bg-slate-50 rounded-xl border border-slate-200 font-mono text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+            />
+            <a
+              href={waHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-3 px-4 rounded-2xl bg-[#25D366] hover:bg-[#1EBE5D] text-white font-black text-xs shadow-lg shadow-emerald-600/25 flex items-center justify-center gap-2 transition-all btn-tactile"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>Kirim Rekap Tutup Shift ke WA Owner</span>
+            </a>
+          </div>
+
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const bytes = printerService.buildShiftCloseCommands(closedResult, cabang);
+                  await printerService.printRaw(bytes);
+                } catch (err: any) {
+                  alert('Printer belum tersambung: ' + (err?.message || 'Cek koneksi Bluetooth'));
+                }
+              }}
+              className="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center gap-1.5"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Cetak Ulang 58mm</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSuccess(closedResult)}
+              className="flex-1 py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs"
+            >
+              Selesai &amp; Tutup
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-1 sm:p-3 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
@@ -421,18 +602,45 @@ export default function ShiftCloseModal({
             </span>
           </div>
 
-          {/* Catatan Shift */}
-          <div>
-            <label className="text-xs font-bold text-slate-700 block mb-1">
-              Catatan Penutupan Shift (Opsional)
-            </label>
-            <input
-              type="text"
-              value={catatan}
-              onChange={(e) => setCatatan(e.target.value)}
-              placeholder="Contoh: Titip uang kasbon di laci..."
-              className="w-full px-3 py-2 bg-slate-50 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:border-brand-primary"
-            />
+          {/* Catatan Shift + Nomor WA Owner */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">
+                Nomor WA Owner (Untuk Kirim Rekap)
+              </label>
+              <input
+                type="tel"
+                value={ownerWaPhone}
+                onChange={(e) => handleSaveOwnerWaPhone(e.target.value)}
+                placeholder="081398431313"
+                className="w-full px-3 py-2 bg-slate-50 rounded-xl border border-slate-200 font-mono text-xs font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700 block mb-1">
+                Catatan Penutupan Shift (Opsional)
+              </label>
+              <input
+                type="text"
+                value={catatan}
+                onChange={(e) => setCatatan(e.target.value)}
+                placeholder="Contoh: Titip uang kasbon di laci..."
+                className="w-full px-3 py-2 bg-slate-50 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:border-brand-primary"
+              />
+            </div>
+          </div>
+
+          <div className={`px-3 py-2 rounded-xl border text-[11px] font-bold flex items-center gap-2 ${
+            standaloneOffline
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          }`}>
+            {standaloneOffline ? <WifiOff className="w-3.5 h-3.5 shrink-0" /> : <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+            <span>
+              {standaloneOffline
+                ? 'Mode Offline Penuh: Tutup shift disimpan lokal HP saja (TIDAK kirim ke Dashboard Pusat), lalu kirim rekap lewat WA Owner.'
+                : 'Mode Online: Tutup shift otomatis kirim rekap omzet ke Dashboard Pusat, lalu tampilkan tombol kirim WA ke Owner.'}
+            </span>
           </div>
 
         </div>

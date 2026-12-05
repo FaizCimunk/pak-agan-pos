@@ -379,6 +379,7 @@ export function generateWhatsAppApprovalLink({
   jenis,
   nominal,
   keperluan,
+  modeNote,
 }: {
   ownerPhone?: string;
   cabangNama: string;
@@ -386,17 +387,19 @@ export function generateWhatsAppApprovalLink({
   jenis: 'belanja' | 'kasbon';
   nominal: number;
   keperluan: string;
+  modeNote?: string;
 }): string {
   const cleanPhone = ownerPhone.replace(/[^0-9]/g, '');
   const targetPhone = cleanPhone.startsWith('0') ? '62' + cleanPhone.slice(1) : cleanPhone;
   
-  const text = `🌿 *PENGAJUAN ${jenis.toUpperCase()} - MINUMAN HERBAL PAK AGAN* 🌿\n\n` +
+  const text = `🌿 *PENGAJUAN ${jenis.toUpperCase()} - SERABI BAWEL & WEDANG GEPREK* 🌿\n\n` +
     `📍 *Cabang:* ${cabangNama}\n` +
     `👤 *Staff Kasir:* ${staffNama}\n` +
     `💰 *Nominal:* ${formatRupiah(nominal)}\n` +
     `📝 *Keperluan:* ${keperluan}\n` +
-    `🕒 *Waktu:* ${formatWaktu(new Date().toISOString())}\n\n` +
-    `Mohon approval via Web Dashboard Pak Agan POS.\n` +
+    `🕒 *Waktu:* ${formatWaktu(new Date().toISOString())}\n` +
+    (modeNote ? `📡 *Mode:* ${modeNote}\n` : '') +
+    `\nMohon approval / catatan via WhatsApp & Web Dashboard Pak Agan POS.\n` +
     `_Terima kasih berkah selalu._`;
 
   return `https://wa.me/${targetPhone}?text=${encodeURIComponent(text)}`;

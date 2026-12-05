@@ -17,7 +17,12 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { Cabang, Shift, PengeluaranKasbon } from '@/lib/types';
-import { db } from '@/lib/db';
+import {
+  db,
+  isStandaloneOfflineMode,
+  DEFAULT_OWNER_WHATSAPP,
+  OWNER_WHATSAPP_STORAGE_KEY,
+} from '@/lib/db';
 import { 
   formatRupiah, 
   formatNominal, 
@@ -43,6 +48,7 @@ export default function ExpenseRequestModal({
   onSuccess,
   onRefreshBalance,
 }: ExpenseRequestModalProps) {
+  const standaloneOffline = isStandaloneOfflineMode();
   const [activeTab, setActiveTab] = useState<'form' | 'history'>('form');
   const [keperluan, setKeperluan] = useState<string>('');
   const [nominal, setNominal] = useState<number>(50000);
@@ -50,6 +56,12 @@ export default function ExpenseRequestModal({
   const [submittedItem, setSubmittedItem] = useState<PengeluaranKasbon | null>(null);
   const [expensesList, setExpensesList] = useState<PengeluaranKasbon[]>([]);
   const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
+  const [ownerWaPhone, setOwnerWaPhone] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem(OWNER_WHATSAPP_STORAGE_KEY) || DEFAULT_OWNER_WHATSAPP;
+    }
+    return DEFAULT_OWNER_WHATSAPP;
+  });
   const isSubmittingRef = useRef<boolean>(false);
 
   const quickBelanjaTemplates = [
@@ -146,13 +158,26 @@ export default function ExpenseRequestModal({
     setActiveTab('form');
   };
 
+  const handleSaveOwnerWa = (val: string) => {
+    setOwnerWaPhone(val);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(OWNER_WHATSAPP_STORAGE_KEY, val);
+      } catch {}
+    }
+  };
+
   const handleOpenWhatsApp = (item: PengeluaranKasbon) => {
     const url = generateWhatsAppApprovalLink({
+      ownerPhone: ownerWaPhone || DEFAULT_OWNER_WHATSAPP,
       cabangNama: cabang.nama,
       staffNama: item.pemohon_nama || shift.karyawan_nama || 'Kasir',
       jenis: 'belanja',
       nominal: item.nominal,
       keperluan: item.keperluan,
+      modeNote: standaloneOffline
+        ? 'MODE OFFLINE PENUH (Catatan Lokal HP - Tidak Masuk Dashboard)'
+        : 'MODE ONLINE (Terkirim ke Dashboard Pusat)',
     });
     window.open(url, '_blank');
   };
@@ -278,10 +303,16 @@ export default function ExpenseRequestModal({
 
                   <div className="space-y-1">
                     <h4 className="text-base font-extrabold text-slate-900">
-                      Pengajuan Belanja Berhasil Dikirim!
+                      {standaloneOffline
+                        ? 'Catatan Belanja Disimpan Lokal!'
+                        : 'Pengajuan Belanja Berhasil Dikirim!'}
                     </h4>
                     <p className="text-xs text-slate-500">
-                      Status saat ini: <strong className="text-amber-600">MENUNGGU APPROVAL OWNER</strong>.
+                      {standaloneOffline ? (
+                        <>Mode Offline Penuh: <strong className="text-amber-700">TIDAK dikirim ke Dashboard Pusat</strong>. Kirim buktinya ke WA Owner.</>
+                      ) : (
+                        <>Status saat ini: <strong className="text-amber-600">MENUNGGU APPROVAL OWNER</strong> (Masuk Dashboard Pusat).</>
+                      )}
                     </p>
                   </div>
 
@@ -304,13 +335,30 @@ export default function ExpenseRequestModal({
                     </div>
                   </div>
 
+                  <div className="w-full text-left space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600 block">
+                      Nomor WhatsApp Owner:
+                    </label>
+                    <input
+                      type="tel"
+                      value={ownerWaPhone}
+                      onChange={(e) => handleSaveOwnerWa(e.target.value)}
+                      placeholder="081398431313"
+                      className="w-full px-3 py-2 bg-slate-50 rounded-xl border border-slate-200 font-mono text-xs font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
                   {/* Instant WhatsApp Link to Pak Agan */}
                   <button
                     onClick={() => handleOpenWhatsApp(submittedItem)}
                     className="w-full py-3 px-4 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] text-white font-extrabold text-xs flex items-center justify-center space-x-2 shadow-md shadow-emerald-600/20 btn-tactile transition-all"
                   >
                     <MessageCircle className="w-4 h-4 fill-white" />
-                    <span>Kirim Permintaan Approval ke WhatsApp Owner</span>
+                    <span>
+                      {standaloneOffline
+                        ? 'Kirim Catatan Belanja ke WhatsApp Owner'
+                        : 'Kirim Permintaan Approval ke WhatsApp Owner'}
+                    </span>
                   </button>
 
                   <div className="w-full grid grid-cols-2 gap-2">
@@ -568,6 +616,14 @@ export default function ExpenseRequestModal({
                               <>Disetujui oleh <b>{item.approved_by || 'Pak Agan (Owner)'}</b> • Resmi memotong saldo kas laci kasir.</>
                             )}
                           </p>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenWhatsApp(item)}
+                            className="w-full mt-1 py-1.5 px-3 rounded-lg bg-[#25D366] hover:bg-[#1EBE5D] text-white text-[11px] font-extrabold flex items-center justify-center space-x-1.5 shadow-2xs transition"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 fill-white" />
+                            <span>Kirim Laporan Belanja ke WA Owner</span>
+                          </button>
                         </div>
                       )}
 

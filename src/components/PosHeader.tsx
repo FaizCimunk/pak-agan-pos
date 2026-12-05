@@ -28,7 +28,7 @@ import {
 import { Cabang, Shift } from '@/lib/types';
 import { printerService } from '@/lib/printer';
 import { countAllPendingSync } from '@/lib/offline-sync';
-import { db } from '@/lib/db';
+import { db, isStandaloneOfflineMode, setStandaloneOfflineMode } from '@/lib/db';
 import { formatRupiah } from '@/lib/utils';
 
 interface PosHeaderProps {
@@ -65,6 +65,7 @@ export default function PosHeader({
   orientationFeedback = null,
 }: PosHeaderProps) {
   const [isOnline, setIsOnline] = useState<boolean>(true);
+  const [standaloneOffline, setStandaloneOffline] = useState<boolean>(false);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [printerConnected, setPrinterConnected] = useState<boolean>(false);
@@ -75,16 +76,21 @@ export default function PosHeader({
     if (typeof window === 'undefined') return;
 
     setIsOnline(navigator.onLine);
+    setStandaloneOffline(isStandaloneOfflineMode());
 
     const handleOnline = async () => {
       setIsOnline(true);
-      await checkAndSync();
+      if (!isStandaloneOfflineMode()) {
+        await checkAndSync();
+      }
     };
     const handleOffline = () => setIsOnline(false);
+    const handleDbUpdated = () => setStandaloneOffline(isStandaloneOfflineMode());
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('pak_agan_offline_queue_updated', checkPending);
+    window.addEventListener('pak_agan_db_updated', handleDbUpdated);
 
     checkPending();
     const interval = setInterval(checkPending, 5000);
@@ -93,16 +99,22 @@ export default function PosHeader({
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('pak_agan_offline_queue_updated', checkPending);
+      window.removeEventListener('pak_agan_db_updated', handleDbUpdated);
       clearInterval(interval);
     };
   }, []);
 
   const checkPending = async () => {
+    if (isStandaloneOfflineMode()) {
+      setPendingSyncCount(0);
+      return;
+    }
     const total = await countAllPendingSync();
     setPendingSyncCount(total);
   };
 
   const checkAndSync = async () => {
+    if (isStandaloneOfflineMode()) return;
     setIsSyncing(true);
     try {
       await db.syncAllOfflineQueues();
@@ -123,38 +135,58 @@ export default function PosHeader({
   };
 
   const handleLogout = () => {
+    const modeLabel = standaloneOffline ? 'Mode Offline Penuh' : 'sesi tablet kasir';
     const confirmMsg = activeShift
-      ? 'PERHATIAN: Shift kasir saat ini masih AKTIF dan belum Tutup Shift!\n\nSaldo kas laci & nota sementara hanya tersimpan di memori perangkat/browser ini sampai tombol Tutup Shift ditekan.\n\nYakin keluar sementara dari sesi login?'
-      : 'Keluar dari sesi tablet kasir?';
+      ? `PERHATIAN: Shift kasir saat ini masih AKTIF dan belum Tutup Shift!\n\nSaldo kas laci & nota sementara hanya tersimpan di memori perangkat/browser ini sampai tombol Tutup Shift ditekan.\n\nYakin keluar sementara dari ${modeLabel}?`
+      : `Keluar dari ${modeLabel}?`;
     if (confirm(confirmMsg)) {
       if (typeof window !== 'undefined') {
         sessionStorage.removeItem('pakagan_kasir_session');
         sessionStorage.removeItem('pakagan_user');
         localStorage.removeItem('pakagan_kasir_session');
         localStorage.removeItem('pakagan_user');
-        window.location.href = '/';
+        setStandaloneOfflineMode(false);
+        window.location.assign('/');
       }
     }
   };
 
-  const handleForceRefresh = () => {
-    if (typeof window !== 'undefined') {
-      if ('caches' in window) {
-        caches.keys().then((names) => {
-          for (const name of names) {
-            caches.delete(name);
-          }
-        });
-      }
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistrations().then((regs) => {
-          for (const reg of regs) {
-            reg.unregister();
-          }
-        });
-      }
-      window.location.reload();
+  const handleForceRefresh = async () => {
+    if (typeof window === 'undefined') return;
+    // ANTI LAYAR PUTIH: Jangan pernah hapus cache / unregister SW saat offline atau Mode Kasir Offline Penuh!
+    if (standaloneOffline || !navigator.onLine) {
+      window.dispatchEvent(new Event('pak_agan_db_updated'));
+      alert(
+        standaloneOffline
+          ? 'Mode Kasir Offline Penuh Aktif: Data & layar kasir dijalankan aman dari memori perangkat tanpa memutus cache aplikasi.'
+          : 'Koneksi sedang terputus: Cache aplikasi dipertahankan agar layar kasir tidak error putih saat offline.'
+      );
+      return;
     }
+
+    // Pastikan server benar-benar merespons dulu sebelum membersihkan cache versi lama
+    try {
+      const probe = await fetch('/manifest.json', { cache: 'no-store' });
+      if (!probe.ok) {
+        window.dispatchEvent(new Event('pak_agan_db_updated'));
+        alert('Server sedang sibuk / penuh. Cache lokal dipertahankan agar kasir tetap jalan lancar.');
+        return;
+      }
+    } catch {
+      window.dispatchEvent(new Event('pak_agan_db_updated'));
+      alert('Server tidak merespons. Cache lokal dipertahankan agar kasir tetap aman tanpa layar putih.');
+      return;
+    }
+
+    if ('caches' in window) {
+      const names = await caches.keys();
+      await Promise.all(names.map((name) => caches.delete(name)));
+    }
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((reg) => reg.unregister()));
+    }
+    window.location.reload();
   };
 
   // Shorten cashier name on mobile screens
@@ -268,13 +300,26 @@ export default function PosHeader({
 
             <div 
               className={`px-2 py-1.5 rounded-xl border text-[11px] font-extrabold flex items-center gap-1 shrink-0 ${
-                isOnline 
+                standaloneOffline
+                  ? 'bg-amber-50 text-amber-800 border-amber-300'
+                  : isOnline 
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200' 
                   : 'bg-rose-50 text-rose-700 border-rose-200 animate-pulse'
               }`}
-              title={isOnline ? 'Koneksi Online (Sinkronisasi Cloud Aktif)' : 'Koneksi Terputus (Mode Offline — Data Disimpan Lokal)'}
+              title={
+                standaloneOffline
+                  ? 'Mode Offline Penuh (Terpisah — 0 Kirim Data ke Server, Rekap via WA Owner)'
+                  : isOnline
+                  ? 'Koneksi Online (Sinkronisasi Cloud Aktif)'
+                  : 'Koneksi Terputus (Mode Offline — Data Disimpan Lokal)'
+              }
             >
-              {isOnline ? (
+              {standaloneOffline ? (
+                <>
+                  <WifiOff className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="hidden md:inline">Offline Lokal</span>
+                </>
+              ) : isOnline ? (
                 <>
                   <Wifi className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                   <span className="hidden md:inline">Online</span>
@@ -351,13 +396,15 @@ export default function PosHeader({
                   </span>
                   <span
                     className={`inline-flex items-center gap-0.5 text-[9.5px] font-extrabold px-1.5 py-0.2 rounded-md border shrink-0 ${
-                      isOnline
+                      standaloneOffline
+                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                        : isOnline
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         : 'bg-rose-50 text-rose-700 border-rose-200 animate-pulse'
                     }`}
                   >
-                    {isOnline ? <Wifi className="w-2.5 h-2.5" /> : <WifiOff className="w-2.5 h-2.5" />}
-                    <span>{isOnline ? 'Online' : 'Offline'}</span>
+                    {standaloneOffline || !isOnline ? <WifiOff className="w-2.5 h-2.5" /> : <Wifi className="w-2.5 h-2.5" />}
+                    <span>{standaloneOffline ? 'Offline Lokal' : isOnline ? 'Online' : 'Offline'}</span>
                   </span>
                 </div>
               </div>
@@ -446,15 +493,22 @@ export default function PosHeader({
 
         </div>
 
-        {/* Slim Offline Notice Banner (hanya tampil saat internet benar-benar terputus, tidak ada banner kuning yang mengganggu) */}
-        {!isOnline && (
+        {/* Slim Offline / Standalone Notice Banner */}
+        {standaloneOffline ? (
+          <div className="px-4 py-1 text-[11px] font-bold flex items-center justify-center gap-2 border-t bg-amber-50 text-amber-900 border-amber-200">
+            <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+            <span>
+              Mode Kasir Offline Penuh (Terpisah dari Server) — Semua transaksi &amp; rekap disimpan lokal HP, setor laporan via WA Owner saat Tutup Shift.
+            </span>
+          </div>
+        ) : !isOnline ? (
           <div className="px-4 py-1 text-[11px] font-bold flex items-center justify-center gap-2 border-t bg-rose-50 text-rose-800 border-rose-200">
             <WifiOff className="w-3.5 h-3.5 shrink-0" />
             <span>
               Mode Offline Aktif — Transaksi tetap aman tersimpan di memori HP{pendingSyncCount > 0 ? ` (${pendingSyncCount} antrean siap dikirim saat online)` : ''}.
             </span>
           </div>
-        )}
+        ) : null}
 
         {/* Slim Orientation Lock Feedback Banner */}
         {orientationFeedback && (

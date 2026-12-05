@@ -9,9 +9,10 @@ import {
   ShieldCheck, 
   ArrowRight, 
   KeyRound,
-  AlertCircle
+  AlertCircle,
+  WifiOff
 } from 'lucide-react';
-import { db } from '@/lib/db';
+import { db, setStandaloneOfflineMode } from '@/lib/db';
 import AiBadgeFooter from '@/components/AiBadgeFooter';
 
 export default function LoginPage() {
@@ -23,6 +24,7 @@ export default function LoginPage() {
   const [showPin, setShowPin] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [offlineLoading, setOfflineLoading] = useState<boolean>(false);
 
   // Bersihkan kredensial lama di perangkat & Auto-Restore Sesi jika tab masih aktif
   useEffect(() => {
@@ -43,14 +45,14 @@ export default function LoginPage() {
         try {
           const user = JSON.parse(userStr);
           if (user.role === 'kasir' || kasirSession || lockedCabangId) {
-            router.replace('/pos');
+            window.location.replace('/pos');
             return;
           }
           router.replace('/admin');
           return;
         } catch {}
       } else if (kasirSession && lockedCabangId) {
-        router.replace('/pos');
+        window.location.replace('/pos');
         return;
       }
     }
@@ -74,6 +76,7 @@ export default function LoginPage() {
 
     setLoading(true);
     try {
+      setStandaloneOfflineMode(false);
       const res = await db.authenticateUser(targetIdentifier, targetPassword);
 
       if (!res.success || !res.user) {
@@ -83,7 +86,6 @@ export default function LoginPage() {
       }
 
       const user = res.user;
-      const cleanId = targetIdentifier.toLowerCase();
 
       // 1. Tablet Kasir Toko Cabang (KEAMANAN KETAT: Kredensial kasir TIDAK disimpan agar laci aman dari salah klik)
       if (user.id.startsWith('kasir-') || user.role === 'kasir') {
@@ -94,6 +96,8 @@ export default function LoginPage() {
           localStorage.setItem('pakagan_user', JSON.stringify(user));
           sessionStorage.setItem('pakagan_kasir_session', user.nama || 'Kasir Cabang');
           sessionStorage.setItem('pakagan_user', JSON.stringify(user));
+          window.location.assign('/pos');
+          return;
         }
         router.push('/pos');
         return;
@@ -108,6 +112,57 @@ export default function LoginPage() {
     } catch (err: any) {
       setErrorMsg('Terjadi kendala saat verifikasi: ' + (err.message || 'Error'));
       setLoading(false);
+    }
+  };
+
+  const handleOfflineStandaloneLogin = async () => {
+    setErrorMsg(null);
+    const targetIdentifier = identifier.trim();
+    const targetPassword = pin.trim();
+
+    if (!targetIdentifier) {
+      setErrorMsg('Masukkan Username kasir cabang terlebih dahulu untuk masuk Mode Offline Penuh.');
+      return;
+    }
+    if (!targetPassword) {
+      setErrorMsg('Masukkan Password kasir cabang terlebih dahulu.');
+      return;
+    }
+
+    setOfflineLoading(true);
+    try {
+      const res = await db.authenticateUser(targetIdentifier, targetPassword, { offlineOnly: true });
+      if (!res.success || !res.user) {
+        setErrorMsg(
+          res.message ||
+            'Username atau Password tidak cocok dengan data cabang di perangkat ini. Pastikan memakai kredensial cabang yang tersimpan di HP (atau bawaan kasir_cbg1..10).'
+        );
+        setOfflineLoading(false);
+        return;
+      }
+
+      const user = res.user;
+      if (!user.id.startsWith('kasir-') && user.role !== 'kasir') {
+        setErrorMsg('Mode Kasir Offline Penuh khusus akun Kasir Cabang (contoh: kasir_cbg1).');
+        setOfflineLoading(false);
+        return;
+      }
+
+      setStandaloneOfflineMode(true);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('pakagan_device_cabang_id', user.cabang_id);
+        localStorage.setItem('pakagan_kasir_session', user.nama || 'Kasir Mode Offline');
+        localStorage.setItem('pakagan_user', JSON.stringify(user));
+        sessionStorage.setItem('pakagan_kasir_session', user.nama || 'Kasir Mode Offline');
+        sessionStorage.setItem('pakagan_user', JSON.stringify(user));
+        window.location.assign('/pos');
+        return;
+      }
+      router.push('/pos');
+    } catch (err: any) {
+      setStandaloneOfflineMode(false);
+      setErrorMsg('Gagal membuka Mode Offline Penuh: ' + (err.message || 'Error'));
+      setOfflineLoading(false);
     }
   };
 
@@ -227,12 +282,29 @@ export default function LoginPage() {
             {/* SUBMIT BUTTON (TEBAL & TAKTIL HIJAU EMERALD) */}
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || offlineLoading}
               className="w-full py-3.5 px-4 rounded-2xl font-black text-sm tracking-wide transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer btn-tactile bg-gradient-to-r from-emerald-600 via-emerald-700 to-emerald-800 hover:from-emerald-700 hover:to-emerald-900 text-white shadow-emerald-700/30 border border-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed mt-2"
             >
               <span>{loading ? 'MEMVERIFIKASI KREDENSIAL...' : 'MASUK KE SISTEM'}</span>
               <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
+
+            {/* TOMBOL MODE KASIR OFFLINE PENUH (0 KIRIM KE SERVER, REKAP VIA WA OWNER) */}
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={handleOfflineStandaloneLogin}
+                disabled={loading || offlineLoading}
+                className="w-full py-2.5 px-4 rounded-2xl font-extrabold text-xs tracking-wide transition-all flex items-center justify-center gap-2 cursor-pointer bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 shadow-xs disabled:opacity-60 disabled:cursor-not-allowed"
+                title="Buka kasir murni lokal di perangkat ini tanpa koneksi/pengiriman data ke server pusat"
+              >
+                <WifiOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>{offlineLoading ? 'MEMBUKA MODE OFFLINE...' : 'MASUK MODE KASIR OFFLINE (TANPA SERVER)'}</span>
+              </button>
+              <p className="text-[10.5px] text-slate-500 text-center mt-1.5 leading-snug">
+                Mode Offline menyimpan semua data terpisah di HP &amp; tidak mengirim ke Dashboard Pusat (rekap akhir shift dikirim ke WA Owner).
+              </p>
+            </div>
 
           </form>
 

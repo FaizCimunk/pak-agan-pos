@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { isStandaloneOfflineMode } from '@/lib/db';
 
 export default function ServiceWorkerRegistrar() {
   useEffect(() => {
@@ -8,6 +9,7 @@ export default function ServiceWorkerRegistrar() {
 
     let refreshing = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (isStandaloneOfflineMode() || !navigator.onLine) return;
       if (!refreshing) {
         refreshing = true;
         window.location.reload();
@@ -17,16 +19,22 @@ export default function ServiceWorkerRegistrar() {
     const register = async () => {
       try {
         const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
-        // Selalu cek update SW terbaru setiap kali halaman dibuka
-        reg.update();
+        // Hanya cek update SW ketika perangkat online & bukan dalam Mode Kasir Offline Penuh
+        if (navigator.onLine && !isStandaloneOfflineMode()) {
+          reg.update().catch(() => {});
+        }
 
         reg.addEventListener('updatefound', () => {
           const newWorker = reg.installing;
           if (newWorker) {
             newWorker.addEventListener('statechange', () => {
-              if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                // Versi baru telah terinstal, segarkan otomatis agar update langsung tampil
-                console.log('[SW] Update terdeteksi, membersihkan cache lama & memuat ulang...');
+              if (
+                newWorker.state === 'installed' &&
+                navigator.serviceWorker.controller &&
+                navigator.onLine &&
+                !isStandaloneOfflineMode()
+              ) {
+                console.log('[SW] Update terdeteksi, menyegarkan ke versi terbaru...');
                 if (!refreshing) {
                   refreshing = true;
                   window.location.reload();

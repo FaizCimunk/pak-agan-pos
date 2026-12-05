@@ -8,10 +8,20 @@ import {
   Calendar, 
   Save,
   Users,
-  ShieldCheck
+  ShieldCheck,
+  MessageCircle,
+  WifiOff,
+  CheckCircle2
 } from 'lucide-react';
 import { Cabang, Karyawan, Absensi, Shift } from '@/lib/types';
-import { db, isBranchMatch, isKaryawanMarkedDeleted } from '@/lib/db';
+import {
+  db,
+  isBranchMatch,
+  isKaryawanMarkedDeleted,
+  isStandaloneOfflineMode,
+  DEFAULT_OWNER_WHATSAPP,
+  OWNER_WHATSAPP_STORAGE_KEY,
+} from '@/lib/db';
 import { formatRupiah, getTodayDateString, toWibDateString, toWibBusinessDateString } from '@/lib/utils';
 
 interface BranchAttendanceModalProps {
@@ -45,10 +55,18 @@ export default function BranchAttendanceModal({
   const todayStr = activeShift?.waktu_buka
     ? toWibDateString(activeShift.waktu_buka)
     : toWibBusinessDateString(new Date()) || getTodayDateString();
+  const standaloneOffline = isStandaloneOfflineMode();
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [workersList, setWorkersList] = useState<WorkerAttendanceState[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
+  const [savedSuccess, setSavedSuccess] = useState<boolean>(false);
+  const [ownerWaPhone, setOwnerWaPhone] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem(OWNER_WHATSAPP_STORAGE_KEY) || DEFAULT_OWNER_WHATSAPP;
+    }
+    return DEFAULT_OWNER_WHATSAPP;
+  });
   const isSubmittingRef = useRef<boolean>(false);
 
   const defaultStoreOpenTime = activeShift?.waktu_buka
@@ -155,6 +173,58 @@ export default function BranchAttendanceModal({
     }));
   };
 
+  const updateWorkerNote = (karyawanId: string, catatan: string) => {
+    setSavedSuccess(false);
+    setWorkersList(prev => prev.map(w => (w.karyawan_id === karyawanId ? { ...w, catatan } : w)));
+  };
+
+  const handleSaveOwnerWa = (val: string) => {
+    setOwnerWaPhone(val);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(OWNER_WHATSAPP_STORAGE_KEY, val);
+      } catch {}
+    }
+  };
+
+  const buildAttendanceWhatsAppUrl = () => {
+    const cleanPhone = (ownerWaPhone || DEFAULT_OWNER_WHATSAPP).replace(/[^0-9]/g, '').replace(/^0/, '62');
+    const statusLabel = (s: WorkerAttendanceState['status']) =>
+      s === 'hadir' ? 'Hadir' : s === 'setengah_hari' ? '1/2 Hari' : s === 'izin' ? 'Izin' : s === 'sakit' ? 'Sakit' : 'Alpa';
+
+    const hadirList = workersList.filter(w => w.status === 'hadir' || w.status === 'setengah_hari');
+    const absenList = workersList.filter(w => w.status !== 'hadir' && w.status !== 'setengah_hari');
+    const pjLabel = activeShift?.karyawan_nama || cabang.pj_nama?.trim() || cabang.kasir_username || 'Kasir Outlet';
+
+    const formatLine = (w: WorkerAttendanceState) => {
+      const ket = w.catatan?.trim() ? ` — Ket: ${w.catatan.trim()}` : '';
+      return `   • ${w.karyawan_nama} (${statusLabel(w.status)})${ket}`;
+    };
+
+    const msg = [
+      `*LAPORAN PRESENSI STAF CABANG - SERABI BAWEL & WEDANG GEPREK*`,
+      `-----------------------------------------`,
+      `🏢 *Cabang:* ${cabang.nama}`,
+      `📅 *Tanggal:* ${selectedDate}`,
+      `👤 *Dicatat Oleh:* ${pjLabel}`,
+      `📡 *Mode:* ${
+        standaloneOffline
+          ? 'MODE OFFLINE PENUH (Tersimpan Lokal HP - Belum Masuk Dashboard Pusat)'
+          : 'MODE ONLINE (Terkirim ke Dashboard Pusat -> ACC Presensi)'
+      }`,
+      `-----------------------------------------`,
+      `✅ *BERANGKAT (${hadirList.length} Staf):*`,
+      ...(hadirList.length > 0 ? hadirList.map(formatLine) : ['   • Nihil']),
+      ``,
+      `❌ *TIDAK BERANGKAT (${absenList.length} Staf):*`,
+      ...(absenList.length > 0 ? absenList.map(formatLine) : ['   • Nihil (Semua berangkat)']),
+      `-----------------------------------------`,
+      `_Arsip bukti kehadiran & keterangan untuk rekap gaji Boss._`,
+    ].join('\n');
+
+    return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
+  };
+
   const handleSaveAttendance = async () => {
     if (isSubmittingRef.current || saving) return;
     isSubmittingRef.current = true;
@@ -163,8 +233,8 @@ export default function BranchAttendanceModal({
       const entries = workersList.map(w => {
         const jMasuk = w.jam_masuk || defaultStoreOpenTime;
         const jPulang = w.jam_pulang || '22:00';
-        const currentSnapshot = `${w.status}|${jMasuk}|${jPulang}`;
-        const preserveApproved = w.approval_status === 'approved' && w.initialSnapshot === currentSnapshot;
+        const currentSnapshot = `${w.status}|${jMasuk}|${jPulang}|${(w.catatan || '').trim()}`;
+        const preserveApproved = w.approval_status === 'approved' && w.initialSnapshot === `${w.status}|${jMasuk}|${jPulang}` && !(w.catatan || '').trim();
         return {
           karyawan_id: w.karyawan_id,
           karyawan_nama: w.karyawan_nama,
@@ -182,8 +252,7 @@ export default function BranchAttendanceModal({
       });
 
       await db.saveBranchAttendance(entries);
-      alert(`Pengajuan presensi ${entries.length} staf ${cabang.nama} (${selectedDate}) berhasil dikirim!\n\nMasuk ke Dashboard Pusat → Pusat Persetujuan (Tab ACC Presensi). Upah akan otomatis menambah gaji staf setelah di-ACC Pak Agan.`);
-      onSuccess();
+      setSavedSuccess(true);
     } catch (err: any) {
       alert('Gagal menyimpan presensi: ' + err.message);
     } finally {
@@ -347,39 +416,115 @@ export default function BranchAttendanceModal({
 
                     </div>
                   </div>
+
+                  {/* Input Keterangan / Alasan per Staf (Terkirim ke Dashboard & WA Owner) */}
+                  <div className="mt-1.5">
+                    <input
+                      type="text"
+                      value={worker.catatan || ''}
+                      onChange={(e) => updateWorkerNote(worker.karyawan_id, e.target.value)}
+                      placeholder={
+                        worker.status === 'hadir' || worker.status === 'setengah_hari'
+                          ? 'Keterangan hadir / shift (opsional)...'
+                          : 'Tulis alasan izin / sakit / tidak berangkat...'
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-medium text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
                 </div>
               );
             })
           )}
+
+          {/* Banner Sukses Setelah Simpan + Tombol Langsung Kirim ke WA Owner */}
+          {savedSuccess && (
+            <div className={`p-3.5 rounded-2xl border space-y-2.5 ${
+              standaloneOffline ? 'bg-amber-50 border-amber-300 text-amber-950' : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+            }`}>
+              <div className="flex items-start gap-2">
+                {standaloneOffline ? (
+                  <WifiOff className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                )}
+                <div className="text-xs leading-snug">
+                  <div className="font-black">
+                    {standaloneOffline
+                      ? `Presensi ${workersList.length} staf tersimpan LOKAL di HP (Mode Offline Penuh)!`
+                      : `Presensi ${workersList.length} staf berhasil dikirim ke Dashboard Pusat!`}
+                  </div>
+                  <p className="text-[11px] opacity-85 mt-0.5">
+                    {standaloneOffline
+                      ? 'Tidak mengirim ke server pusat. Kirim rekap absen & keterangannya ke WA Owner agar tetap terekap untuk penggajian.'
+                      : 'Masuk ke Dashboard Pusat → Pusat Persetujuan (ACC Presensi), sekaligus kirim bukti WA ke Owner.'}
+                  </p>
+                </div>
+              </div>
+              <a
+                href={buildAttendanceWhatsAppUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2.5 px-4 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] text-white font-black text-xs flex items-center justify-center gap-2 shadow-sm transition-all btn-tactile"
+              >
+                <MessageCircle className="w-4 h-4 fill-white" />
+                <span>Kirim Rekap Presensi + Keterangan ke WA Owner</span>
+              </a>
+            </div>
+          )}
         </div>
 
         {/* Footer Summary & Save */}
-        <div className="px-4 py-2 sm:px-5 sm:py-2.5 border-t border-slate-100 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center space-x-2 text-[11px] sm:text-xs">
+        <div className="px-4 py-2 sm:px-5 sm:py-2.5 border-t border-slate-100 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] sm:text-xs">
             <div className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-bold">
-              Hadir: <span className="font-extrabold text-emerald-700">{totalHadirCount}</span>
+              Hadir: <span className="font-extrabold text-emerald-700">{totalHadirCount}</span>/{workersList.length}
             </div>
-            <div className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 font-bold">
-              Total: <span className="font-mono font-extrabold text-slate-800">{workersList.length}</span>
+            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-2 py-0.5">
+              <span className="text-[10px] font-bold text-slate-500 whitespace-nowrap">WA Owner:</span>
+              <input
+                type="tel"
+                value={ownerWaPhone}
+                onChange={(e) => handleSaveOwnerWa(e.target.value)}
+                placeholder="081398431313"
+                className="w-28 font-mono font-bold text-[11px] text-slate-900 bg-transparent outline-none"
+              />
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center justify-end space-x-2">
             <button
               type="button"
-              onClick={onClose}
-              className="px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-xl border border-slate-200 text-slate-600 font-bold text-xs hover:bg-slate-100 transition-colors"
+              onClick={() => {
+                if (savedSuccess) {
+                  onSuccess();
+                } else {
+                  onClose();
+                }
+              }}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 text-slate-600 font-bold text-xs hover:bg-slate-100 transition-colors"
             >
-              Tutup
+              {savedSuccess ? 'Selesai' : 'Tutup'}
             </button>
+            {workersList.length > 0 && (
+              <a
+                href={buildAttendanceWhatsAppUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] text-white font-black text-xs shadow-sm transition-all btn-tactile flex items-center space-x-1"
+                title="Kirim daftar absensi + keterangan langsung ke WhatsApp Owner"
+              >
+                <MessageCircle className="w-3.5 h-3.5 fill-white" />
+                <span>WA Owner</span>
+              </a>
+            )}
             <button
               type="button"
               onClick={handleSaveAttendance}
               disabled={saving}
-              className="px-4 py-1.5 sm:px-5 sm:py-2 rounded-xl bg-brand-primary hover:bg-emerald-800 text-white font-black text-xs shadow-md shadow-emerald-900/20 transition-all btn-tactile flex items-center space-x-1.5 disabled:opacity-50"
+              className="px-4 py-1.5 sm:px-5 rounded-xl bg-brand-primary hover:bg-emerald-800 text-white font-black text-xs shadow-md shadow-emerald-900/20 transition-all btn-tactile flex items-center space-x-1.5 disabled:opacity-50"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{saving ? 'Mengirim...' : 'Ajukan Presensi'}</span>
+              <span>{saving ? 'Menyimpan...' : standaloneOffline ? 'Simpan Lokal' : 'Ajukan Presensi'}</span>
             </button>
           </div>
         </div>

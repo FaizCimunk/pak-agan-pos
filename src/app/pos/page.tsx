@@ -28,7 +28,7 @@ import {
   PengeluaranKasbon,
   PaymentMethod 
 } from '@/lib/types';
-import { db, generateUUID, getBranchUuid, isBranchMatch } from '@/lib/db';
+import { db, generateUUID, getBranchUuid, isBranchMatch, isStandaloneOfflineMode } from '@/lib/db';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { printerService, getItemKitchenStation } from '@/lib/printer';
 import { generateInvoiceNumber, formatRupiah, getTodayDateString, toWibDateString, toWibBusinessDateString, getWibDayWindowQueryRange } from '@/lib/utils';
@@ -360,8 +360,9 @@ export default function PosPage() {
     window.addEventListener('pak_agan_open_bills_updated', handleStorageUpdate);
     window.addEventListener('storage', handleStorageUpdate);
 
-    // Auto-flush antrean tutup shift / belanja saat kembali online (0 request saat transaksi biasa)
+    // Auto-flush antrean tutup shift / belanja saat kembali online (Mode Offline Penuh dilewati total!)
     const handleOnline = async () => {
+      if (isStandaloneOfflineMode()) return;
       try {
         const res = await db.syncAllOfflineQueues();
         if (res.syncedCount > 0) {
