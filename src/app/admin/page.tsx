@@ -4485,6 +4485,7 @@ export default function AdminDashboardPage() {
           transaksiList={transaksiList}
           expenseList={expenseList}
           shifts={shiftList}
+          rekapHarianList={rekapHarianList}
           defaultCabangId={selectedCabangId !== 'all' ? selectedCabangId : undefined}
           defaultDate={selectedBossSummaryDate}
           onClose={() => setShowDailyReportModal(false)}

@@ -16,7 +16,7 @@ import {
   UserCheck,
   CheckCircle2
 } from 'lucide-react';
-import { Cabang, Transaksi, PengeluaranKasbon, Shift, Karyawan } from '@/lib/types';
+import { Cabang, Transaksi, PengeluaranKasbon, Shift, Karyawan, RekapPenjualanHarian } from '@/lib/types';
 import { isBranchMatch } from '@/lib/db';
 import { formatRupiah, formatWaktu, getTodayDateString, toWibDateString, getBusinessDateForRecord } from '@/lib/utils';
 
@@ -26,6 +26,7 @@ interface DailyBranchReportModalProps {
   transaksiList: Transaksi[];
   expenseList: PengeluaranKasbon[];
   shifts?: Shift[];
+  rekapHarianList?: RekapPenjualanHarian[];
   defaultCabangId?: string;
   defaultDate?: string;
   onClose: () => void;
@@ -37,6 +38,7 @@ export default function DailyBranchReportModal({
   transaksiList,
   expenseList,
   shifts = [],
+  rekapHarianList = [],
   defaultCabangId,
   defaultDate,
   onClose,
@@ -76,34 +78,51 @@ export default function DailyBranchReportModal({
     );
   }, [transaksiList, selectedCabangId, selectedDate, shifts]);
 
-  // Income Breakdown by Payment Method
-  const totalTunai = dayTransactions
-    .filter(t => t.metode_bayar === 'tunai')
-    .reduce((sum, t) => sum + t.total, 0);
+  const archivedRec = useMemo(() => {
+    return rekapHarianList.find(
+      r => r.tanggal === selectedDate && isBranchMatch(r.cabang_id, selectedCabangId)
+    );
+  }, [rekapHarianList, selectedCabangId, selectedDate]);
 
-  const totalQris = dayTransactions
-    .filter(t => t.metode_bayar === 'qris')
-    .reduce((sum, t) => sum + t.total, 0);
+  // Income Breakdown by Payment Method (live struk dulu, fallback ke arsip rekap tutup shift D1)
+  const totalTunai = dayTransactions.length > 0
+    ? dayTransactions.filter(t => t.metode_bayar === 'tunai').reduce((sum, t) => sum + t.total, 0)
+    : Number(archivedRec?.tunai_masuk || 0);
 
-  const totalTransfer = dayTransactions
-    .filter(t => t.metode_bayar === 'transfer')
-    .reduce((sum, t) => sum + t.total, 0);
+  const totalQris = dayTransactions.length > 0
+    ? dayTransactions.filter(t => t.metode_bayar === 'qris').reduce((sum, t) => sum + t.total, 0)
+    : Number(archivedRec?.qris_masuk || 0);
+
+  const totalTransfer = dayTransactions.length > 0
+    ? dayTransactions.filter(t => t.metode_bayar === 'transfer').reduce((sum, t) => sum + t.total, 0)
+    : Number(archivedRec?.transfer_masuk || 0);
 
   // Online Food Delivery Channels (ShopeeFood, GoFood, GrabFood)
-  const totalShopeeFood = dayTransactions
-    .filter(t => (t.metode_bayar as any) === 'shopeefood' || (t.metode_bayar as any) === 'shopeepay')
-    .reduce((sum, t) => sum + t.total, 0);
+  const totalShopeeFood = dayTransactions.length > 0
+    ? dayTransactions
+        .filter(t => (t.metode_bayar as any) === 'shopeefood' || (t.metode_bayar as any) === 'shopeepay')
+        .reduce((sum, t) => sum + t.total, 0)
+    : Number(archivedRec?.shopeefood_masuk || 0);
 
-  const totalGoFood = dayTransactions
-    .filter(t => (t.metode_bayar as any) === 'gofood' || (t.metode_bayar as any) === 'gopay')
-    .reduce((sum, t) => sum + t.total, 0);
+  const totalGoFood = dayTransactions.length > 0
+    ? dayTransactions
+        .filter(t => (t.metode_bayar as any) === 'gofood' || (t.metode_bayar as any) === 'gopay')
+        .reduce((sum, t) => sum + t.total, 0)
+    : Number(archivedRec?.gofood_masuk || 0);
 
-  const totalGrabFood = dayTransactions
-    .filter(t => (t.metode_bayar as any) === 'grabfood' || (t.metode_bayar as any) === 'ovo')
-    .reduce((sum, t) => sum + t.total, 0);
+  const totalGrabFood = dayTransactions.length > 0
+    ? dayTransactions
+        .filter(t => (t.metode_bayar as any) === 'grabfood' || (t.metode_bayar as any) === 'ovo')
+        .reduce((sum, t) => sum + t.total, 0)
+    : Number(archivedRec?.grabfood_masuk || 0);
 
   const totalOnlineMerchant = totalShopeeFood + totalGoFood + totalGrabFood;
-  const totalOmzetKotor = totalTunai + totalQris + totalTransfer + totalOnlineMerchant;
+  const totalOmzetKotor = dayTransactions.length > 0
+    ? (totalTunai + totalQris + totalTransfer + totalOnlineMerchant)
+    : Number(archivedRec?.omzet_kotor || 0);
+  const totalNotaCount = dayTransactions.length > 0
+    ? dayTransactions.length
+    : Number(archivedRec?.jumlah_nota || 0);
 
   // Filtered Expenses for this branch & operational day (berdasarkan tanggal buka shift / pengajuan kasir)
   const dayExpenses = useMemo(() => {
@@ -141,13 +160,11 @@ export default function DailyBranchReportModal({
   const totalPengeluaranBank = belanjaTransfer + kasbonTransfer;
   const grandTotalPengeluaran = totalPengeluaranLaci + totalPengeluaranBank;
 
-  // Modal Awal Laci aktual dari shift tanggal tersebut (fallback 200.000 jika belum tercatat)
+  // Modal Awal Laci aktual dari shift tanggal tersebut (0 jika kasir belum buka shift)
   const dayShifts = useMemo(() => {
     return shifts.filter(s => isBranchMatch(s.cabang_id, selectedCabangId) && toWibDateString(s.waktu_buka) === selectedDate);
   }, [shifts, selectedCabangId, selectedDate]);
-  const modalAwal = dayShifts.length > 0
-    ? dayShifts.reduce((sum, s) => sum + Number(s.modal_awal || 0), 0)
-    : 200000;
+  const modalAwal = dayShifts.reduce((sum, s) => sum + Number(s.modal_awal || 0), 0);
 
   // RECONCILIATION TOTALS (THE 3 GOLDEN PILLARS)
   // 1. Physical Cash in Drawer (Uang Tunai Kasir)
@@ -200,7 +217,7 @@ export default function DailyBranchReportModal({
       `   👉 *TOTAL MERCHANT ONLINE: ${formatRupiah(totalDanaMerchantOnline)}*`,
       `-----------------------------------------`,
       `📊 *RINGKASAN OMZET & PENGELUARAN:*`,
-      `   • Total Omzet Penjualan: *${formatRupiah(totalOmzetKotor)}* (${dayTransactions.length} Struk)`,
+      `   • Total Omzet Penjualan: *${formatRupiah(totalOmzetKotor)}* (${totalNotaCount} Struk)`,
       `     (Tunai: ${formatRupiah(totalTunai)} | Bank: ${formatRupiah(totalQris + totalTransfer)} | Ojol: ${formatRupiah(totalDanaMerchantOnline)})`,
       `   • Total Belanja Toko & Kasbon: *${formatRupiah(grandTotalPengeluaran)}*`,
       `   • Laba Operasional Bersih: *${formatRupiah(sisaKasBersihHariIni)}*`,
@@ -642,7 +659,7 @@ export default function DailyBranchReportModal({
                   {formatRupiah(totalOmzetKotor)}
                 </span>
                 <span className="text-[10px] text-slate-500 block leading-tight">
-                  {dayTransactions.length} Struk • Tunai {formatRupiah(totalTunai)} | Bank {formatRupiah(totalQris + totalTransfer)} | Ojol {formatRupiah(totalDanaMerchantOnline)}
+                  {totalNotaCount} Struk • Tunai {formatRupiah(totalTunai)} | Bank {formatRupiah(totalQris + totalTransfer)} | Ojol {formatRupiah(totalDanaMerchantOnline)}
                 </span>
               </div>
             </div>
