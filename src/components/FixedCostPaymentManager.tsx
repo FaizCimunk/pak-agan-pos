@@ -48,12 +48,14 @@ export default function FixedCostPaymentManager({
   // Navigation Tabs: 'pembayaran' | 'tarif'
   const [activeSubTab, setActiveSubTab] = useState<'pembayaran' | 'tarif'>('pembayaran');
 
-  // Month & Year Filter (Default: Bulan Berjalan)
+  // Month & Year Filter (Default: Bulan Berjalan WIB)
   const [selectedYear, setSelectedYear] = useState<number>(() => {
-    return typeof window !== 'undefined' ? new Date().getFullYear() : 2026;
+    const todayWib = getTodayDateString();
+    return Number(todayWib.slice(0, 4)) || 2026;
   });
   const [selectedMonth, setSelectedMonth] = useState<number>(() => {
-    return typeof window !== 'undefined' ? new Date().getMonth() + 1 : 11;
+    const todayWib = getTodayDateString();
+    return Number(todayWib.slice(5, 7)) || 12;
   });
 
   const periodeBulanKey = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
@@ -69,7 +71,8 @@ export default function FixedCostPaymentManager({
   // Modal Pembayaran State
   const [paymentModalOpen, setPaymentModalOpen] = useState<boolean>(false);
   const [targetCabang, setTargetCabang] = useState<Cabang | null>(null);
-  const [targetJenisBiaya, setTargetJenisBiaya] = useState<'sewa' | 'listrik_wifi' | 'sampah_kebersihan' | 'semua_paket'>('sewa');
+  const [targetJenisBiaya, setTargetJenisBiaya] = useState<'sewa' | 'listrik_wifi' | 'sampah_kebersihan' | 'biaya_lain' | 'semua_paket'>('sewa');
+  const [editingPaymentId, setEditingPaymentId] = useState<string | undefined>(undefined);
   const [payDate, setPayDate] = useState<string>(getTodayDateString());
   const [payMethod, setPayMethod] = useState<string>('Transfer BCA (Pak Agan)');
   const [payRefNo, setPayRefNo] = useState<string>('');
@@ -126,25 +129,33 @@ export default function FixedCostPaymentManager({
       const sewaPay = payments.find(p => isBranchMatch(p.cabang_id, c.id) && p.periode_bulan === periodeBulanKey && p.jenis_biaya === 'sewa');
       const wifiPay = payments.find(p => isBranchMatch(p.cabang_id, c.id) && p.periode_bulan === periodeBulanKey && p.jenis_biaya === 'listrik_wifi');
       const iuranPay = payments.find(p => isBranchMatch(p.cabang_id, c.id) && p.periode_bulan === periodeBulanKey && p.jenis_biaya === 'sampah_kebersihan');
+      const lainPay = payments.find(p => isBranchMatch(p.cabang_id, c.id) && p.periode_bulan === periodeBulanKey && p.jenis_biaya === 'biaya_lain');
       const paketPay = payments.find(p => isBranchMatch(p.cabang_id, c.id) && p.periode_bulan === periodeBulanKey && p.jenis_biaya === 'semua_paket');
 
       const isSewaLunas = Boolean(paketPay?.status === 'lunas' || sewaPay?.status === 'lunas');
       const isWifiLunas = Boolean(paketPay?.status === 'lunas' || wifiPay?.status === 'lunas');
       const isIuranLunas = Boolean(paketPay?.status === 'lunas' || iuranPay?.status === 'lunas');
+      const isLainLunas = Boolean(lainNominal <= 0 || paketPay?.status === 'lunas' || lainPay?.status === 'lunas');
 
       let lunasCount = 0;
       if (isSewaLunas) lunasCount++;
       if (isWifiLunas) lunasCount++;
       if (isIuranLunas) lunasCount++;
+      if (lainNominal > 0 && isLainLunas) lunasCount++;
+      const totalItemsCount = lainNominal > 0 ? 4 : 3;
 
       let nominalLunas = 0;
-      if (isSewaLunas) nominalLunas += sewaNominal;
-      if (isWifiLunas) nominalLunas += wifiNominal;
-      if (isIuranLunas) nominalLunas += iuranNominal;
-      if (paketPay?.status === 'lunas') nominalLunas = totalBeban;
+      if (paketPay?.status === 'lunas') {
+        nominalLunas = totalBeban;
+      } else {
+        if (isSewaLunas) nominalLunas += sewaNominal;
+        if (isWifiLunas) nominalLunas += wifiNominal;
+        if (isIuranLunas) nominalLunas += iuranNominal;
+        if (lainNominal > 0 && isLainLunas) nominalLunas += lainNominal;
+      }
 
       const nominalSisa = Math.max(0, totalBeban - nominalLunas);
-      const isFullLunas = isSewaLunas && isWifiLunas && isIuranLunas;
+      const isFullLunas = isSewaLunas && isWifiLunas && isIuranLunas && isLainLunas;
 
       return {
         cabang: c,
@@ -156,11 +167,14 @@ export default function FixedCostPaymentManager({
         sewaPay,
         wifiPay,
         iuranPay,
+        lainPay,
         paketPay,
         isSewaLunas,
         isWifiLunas,
         isIuranLunas,
+        isLainLunas,
         lunasCount,
+        totalItemsCount,
         nominalLunas,
         nominalSisa,
         isFullLunas,
@@ -217,34 +231,72 @@ export default function FixedCostPaymentManager({
   }, [targetRowsForMetrics, filterCabang]);
 
   // Handle Open Payment Modal
-  const openPayModalFor = (cabang: Cabang, jenis: 'sewa' | 'listrik_wifi' | 'sampah_kebersihan' | 'semua_paket') => {
+  const getJenisNominal = (c: Cabang, jenis: 'sewa' | 'listrik_wifi' | 'sampah_kebersihan' | 'biaya_lain' | 'semua_paket'): number => {
+    const sewa = c.sewa_bulanan || 3500000;
+    const wifi = c.listrik_air_bulanan || 650000;
+    const iuran = c.iuran_kebersihan_bulanan || 150000;
+    const lain = c.biaya_lain_bulanan || 0;
+    if (jenis === 'sewa') return sewa;
+    if (jenis === 'listrik_wifi') return wifi;
+    if (jenis === 'sampah_kebersihan') return iuran;
+    if (jenis === 'biaya_lain') return lain;
+    return sewa + wifi + iuran + lain;
+  };
+
+  const openPayModalFor = (cabang: Cabang, jenis: 'sewa' | 'listrik_wifi' | 'sampah_kebersihan' | 'biaya_lain' | 'semua_paket') => {
     setTargetCabang(cabang);
     setTargetJenisBiaya(jenis);
-    setPayDate(`${selectedYear}-${String(selectedMonth).padStart(2, '0')}-02`);
-    setPayMethod('Transfer BCA (Pak Agan)');
-    setPayRefNo(`TRF-BCA-${Date.now().toString().slice(-8)}`);
-    setPayNotes(`Pembayaran beban ${jenis === 'sewa' ? 'Sewa Ruko' : jenis === 'listrik_wifi' ? 'Listrik & Wi-Fi' : jenis === 'sampah_kebersihan' ? 'Iuran Sampah' : 'Paket Penuh'} ${cabang.nama}`);
-    
-    // Set nominal default
-    if (jenis === 'sewa') setPayNominalCustom(cabang.sewa_bulanan || 3500000);
-    else if (jenis === 'listrik_wifi') setPayNominalCustom(cabang.listrik_air_bulanan || 650000);
-    else if (jenis === 'sampah_kebersihan') setPayNominalCustom(cabang.iuran_kebersihan_bulanan || 150000);
-    else setPayNominalCustom((cabang.sewa_bulanan || 3500000) + (cabang.listrik_air_bulanan || 650000) + (cabang.iuran_kebersihan_bulanan || 150000));
 
+    const existingPay = payments.find(
+      p => isBranchMatch(p.cabang_id, cabang.id) && p.periode_bulan === periodeBulanKey && p.jenis_biaya === jenis
+    );
+    setEditingPaymentId(existingPay?.id);
+
+    const todayWib = getTodayDateString();
+    const defaultDate = todayWib.slice(0, 7) === periodeBulanKey ? todayWib : `${periodeBulanKey}-01`;
+    setPayDate(existingPay?.tanggal_bayar || defaultDate);
+    setPayMethod(existingPay?.metode_bayar || 'Transfer BCA (Pak Agan)');
+    setPayRefNo(existingPay?.no_referensi || `TRF-BCA-${Date.now().toString().slice(-8)}`);
+    setPayNotes(
+      existingPay?.catatan ||
+        `Pembayaran beban ${
+          jenis === 'sewa'
+            ? 'Sewa Ruko'
+            : jenis === 'listrik_wifi'
+              ? 'Listrik & Wi-Fi'
+              : jenis === 'sampah_kebersihan'
+                ? 'Iuran Sampah'
+                : jenis === 'biaya_lain'
+                  ? (cabang.keterangan_biaya_lain || 'Beban Tambahan')
+                  : 'Paket Penuh'
+        } ${cabang.nama}`
+    );
+
+    setPayNominalCustom(existingPay?.nominal ?? getJenisNominal(cabang, jenis));
     setPaymentModalOpen(true);
   };
 
-  // Submit Payment
+  // Submit Payment (Idempoten per cabang + bulan + jenis biaya)
   const handleSavePayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!targetCabang) return;
 
     await db.saveFixedCostPayment({
+      id: editingPaymentId,
       cabang_id: targetCabang.id,
       cabang_nama: targetCabang.nama,
       periode_bulan: periodeBulanKey,
       jenis_biaya: targetJenisBiaya,
-      nama_biaya: targetJenisBiaya === 'sewa' ? 'Sewa Ruko' : targetJenisBiaya === 'listrik_wifi' ? 'Listrik & Wi-Fi' : targetJenisBiaya === 'sampah_kebersihan' ? 'Iuran Sampah & Kebersihan' : 'Paket Penuh Beban Toko',
+      nama_biaya:
+        targetJenisBiaya === 'sewa'
+          ? 'Sewa Ruko'
+          : targetJenisBiaya === 'listrik_wifi'
+            ? 'Listrik & Wi-Fi'
+            : targetJenisBiaya === 'sampah_kebersihan'
+              ? 'Iuran Sampah & Kebersihan'
+              : targetJenisBiaya === 'biaya_lain'
+                ? (targetCabang.keterangan_biaya_lain || 'Beban Tambahan')
+                : 'Paket Penuh Beban Toko',
       nominal: payNominalCustom,
       status: 'lunas',
       tanggal_bayar: payDate,
@@ -255,16 +307,50 @@ export default function FixedCostPaymentManager({
     });
 
     setPaymentModalOpen(false);
+    setEditingPaymentId(undefined);
     fetchPayments();
   };
 
-  // Quick Toggle Lunas / Belum Lunas
-  const handleQuickToggle = async (paymentId?: string, fallbackCabang?: Cabang, fallbackJenis?: 'sewa' | 'listrik_wifi' | 'sampah_kebersihan') => {
-    if (paymentId) {
-      await db.toggleFixedCostPaymentStatus(paymentId, 'belum_bayar');
-      fetchPayments();
-    } else if (fallbackCabang && fallbackJenis) {
-      openPayModalFor(fallbackCabang, fallbackJenis);
+  // Batalkan Lunas untuk 1 item atau 1 cabang
+  const handleCancelItemOrBranchLunas = async (
+    cabang: Cabang,
+    label: string,
+    itemPayment?: PembayaranFixedCostBulanan,
+    paketPayment?: PembayaranFixedCostBulanan
+  ) => {
+    if (itemPayment?.id && !paketPayment?.id) {
+      if (!confirm(`Batalkan status LUNAS "${label}" untuk ${cabang.nama} periode ${MONTH_NAMES[selectedMonth - 1]} ${selectedYear}?`)) {
+        return;
+      }
+      await db.deleteFixedCostPayment(itemPayment.id);
+      await fetchPayments();
+      return;
+    }
+
+    if (!confirm(`Batalkan seluruh status LUNAS bulan ${MONTH_NAMES[selectedMonth - 1]} ${selectedYear} untuk ${cabang.nama} agar kembali ke status Belum Bayar?`)) {
+      return;
+    }
+    await db.resetFixedCostLunas(periodeBulanKey, cabang.id);
+    await fetchPayments();
+  };
+
+  // Batalkan Lunas seluruh 10 cabang untuk bulan terpilih
+  const handleCancelAllLunas = async () => {
+    if (
+      !confirm(
+        `BATALKAN STATUS LUNAS BULAN INI?\n\n` +
+          `Periode: ${MONTH_NAMES[selectedMonth - 1]} ${selectedYear}\n` +
+          `Semua catatan pelunasan di bulan ini akan dihapus agar kembali ke Belum Bayar.`
+      )
+    ) {
+      return;
+    }
+    setLoading(true);
+    try {
+      await db.resetFixedCostLunas(periodeBulanKey);
+      await fetchPayments();
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -320,16 +406,30 @@ export default function FixedCostPaymentManager({
         {/* Action Button & Sub-Tabs */}
         <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto">
           {activeSubTab === 'pembayaran' && (
-            <button
-              type="button"
-              onClick={handleMarkAllLunas}
-              disabled={loading}
-              className="flex items-center space-x-1.5 px-3.5 py-2 rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-md shadow-emerald-700/20 transition-all cursor-pointer btn-tactile"
-              title="Tandai seluruh beban 10 cabang lunas untuk bulan terpilih"
-            >
-              <CheckCircle2 className="w-4 h-4 text-emerald-200" />
-              <span>Tandai Lunas Semua (10 Toko)</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {summaryMetrics.grandTotalLunas > 0 && (
+                <button
+                  type="button"
+                  onClick={handleCancelAllLunas}
+                  disabled={loading}
+                  className="flex items-center space-x-1.5 px-3 py-2 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-black transition-all cursor-pointer btn-tactile"
+                  title="Batalkan semua status lunas di bulan terpilih jika salah klik"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Batalkan Lunas Bulan Ini</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleMarkAllLunas}
+                disabled={loading}
+                className="flex items-center space-x-1.5 px-3.5 py-2 rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black shadow-md shadow-emerald-700/20 transition-all cursor-pointer btn-tactile"
+                title="Tandai seluruh beban 10 cabang lunas untuk bulan terpilih"
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-200" />
+                <span>Tandai Lunas Semua (10 Toko)</span>
+              </button>
+            </div>
           )}
 
           {/* Sub-Tabs: Pembayaran Bulanan vs Master Tarif */}
@@ -563,7 +663,7 @@ export default function FixedCostPaymentManager({
                   </div>
                   <span className="text-[10px] text-slate-500 font-bold mt-1 block truncate">
                     {summaryMetrics.singleRow 
-                      ? `${summaryMetrics.singleRow.lunasCount} dari 3 Biaya Terbayar (Sewa, Wifi, Sampah)` 
+                      ? `${summaryMetrics.singleRow.lunasCount} dari ${summaryMetrics.singleRow.totalItemsCount} Biaya Terbayar` 
                       : '1 Toko Terpilih'}
                   </span>
                 </>
@@ -633,14 +733,24 @@ export default function FixedCostPaymentManager({
                           {formatRupiah(row.sewaNominal)}
                         </span>
                         {row.isSewaLunas ? (
-                          <div className="mt-1 flex items-center space-x-1">
+                          <div className="mt-1 flex items-center flex-wrap gap-1">
                             <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-black text-[9px] flex items-center space-x-1">
                               <CheckCircle2 className="w-2.5 h-2.5" />
                               <span>LUNAS</span>
                             </span>
-                            <span className="text-[9px] text-slate-400">
-                              {row.sewaPay?.tanggal_bayar ? `tgl ${row.sewaPay.tanggal_bayar.slice(8, 10)}` : ''}
-                            </span>
+                            {row.sewaPay?.tanggal_bayar && (
+                              <span className="text-[9px] text-slate-400">
+                                tgl {row.sewaPay.tanggal_bayar.slice(8, 10)}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleCancelItemOrBranchLunas(row.cabang, 'Sewa Ruko', row.sewaPay, row.paketPay)}
+                              className="px-1.5 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[9px] font-bold cursor-pointer"
+                              title="Batalkan status lunas Sewa Ruko"
+                            >
+                              ✕ Batal
+                            </button>
                           </div>
                         ) : (
                           <button
@@ -659,14 +769,24 @@ export default function FixedCostPaymentManager({
                           {formatRupiah(row.wifiNominal)}
                         </span>
                         {row.isWifiLunas ? (
-                          <div className="mt-1 flex items-center space-x-1">
+                          <div className="mt-1 flex items-center flex-wrap gap-1">
                             <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-black text-[9px] flex items-center space-x-1">
                               <CheckCircle2 className="w-2.5 h-2.5" />
                               <span>LUNAS</span>
                             </span>
-                            <span className="text-[9px] text-slate-400">
-                              {row.wifiPay?.tanggal_bayar ? `tgl ${row.wifiPay.tanggal_bayar.slice(8, 10)}` : ''}
-                            </span>
+                            {row.wifiPay?.tanggal_bayar && (
+                              <span className="text-[9px] text-slate-400">
+                                tgl {row.wifiPay.tanggal_bayar.slice(8, 10)}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleCancelItemOrBranchLunas(row.cabang, 'Wi-Fi & Listrik', row.wifiPay, row.paketPay)}
+                              className="px-1.5 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[9px] font-bold cursor-pointer"
+                              title="Batalkan status lunas Wi-Fi & Listrik"
+                            >
+                              ✕ Batal
+                            </button>
                           </div>
                         ) : (
                           <button
@@ -685,11 +805,19 @@ export default function FixedCostPaymentManager({
                           {formatRupiah(row.iuranNominal)}
                         </span>
                         {row.isIuranLunas ? (
-                          <div className="mt-1 flex items-center space-x-1">
+                          <div className="mt-1 flex items-center flex-wrap gap-1">
                             <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-black text-[9px] flex items-center space-x-1">
                               <CheckCircle2 className="w-2.5 h-2.5" />
                               <span>LUNAS</span>
                             </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCancelItemOrBranchLunas(row.cabang, 'Sampah & Kebersihan', row.iuranPay, row.paketPay)}
+                              className="px-1.5 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[9px] font-bold cursor-pointer"
+                              title="Batalkan status lunas Sampah & Kebersihan"
+                            >
+                              ✕ Batal
+                            </button>
                           </div>
                         ) : (
                           <button
@@ -710,6 +838,24 @@ export default function FixedCostPaymentManager({
                         <span className="text-[10px] text-slate-400 font-mono block">
                           ≈ {formatRupiah(Math.round(row.totalBeban / 30))}/hr
                         </span>
+                        {row.lainNominal > 0 && (
+                          <div className="mt-1 flex items-center justify-end gap-1">
+                            <span className="text-[9px] text-amber-800 font-bold">
+                              +Lain {formatRupiah(row.lainNominal)}
+                            </span>
+                            {row.isLainLunas ? (
+                              <span className="text-[9px] text-emerald-700 font-black">✓</span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openPayModalFor(row.cabang, 'biaya_lain')}
+                                className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[9px] font-bold cursor-pointer"
+                              >
+                                Bayar
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       {/* Status Pembayaran */}
@@ -721,14 +867,14 @@ export default function FixedCostPaymentManager({
                               <span>LUNAS PENUH</span>
                             </span>
                             <span className="text-[9px] text-emerald-700 font-medium mt-0.5">
-                              (3/3 Beban Terbayar)
+                              ({row.totalItemsCount}/{row.totalItemsCount} Beban Terbayar)
                             </span>
                           </div>
                         ) : row.lunasCount > 0 ? (
                           <div className="inline-flex flex-col items-center">
                             <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 font-black text-[10px] border border-amber-300 flex items-center space-x-1 shadow-2xs">
                               <Clock className="w-3 h-3 text-amber-700" />
-                              <span>SEBAGIAN ({row.lunasCount}/3)</span>
+                              <span>SEBAGIAN ({row.lunasCount}/{row.totalItemsCount})</span>
                             </span>
                             <span className="text-[9px] text-amber-700 font-mono mt-0.5">
                               Sisa: {formatRupiah(row.nominalSisa)}
@@ -749,7 +895,7 @@ export default function FixedCostPaymentManager({
 
                       {/* Tindakan Owner */}
                       <td className="py-4 px-4 text-center">
-                        <div className="flex items-center justify-center space-x-1.5">
+                        <div className="flex items-center justify-center flex-wrap gap-1.5">
                           <button
                             type="button"
                             onClick={() => openPayModalFor(row.cabang, 'semua_paket')}
@@ -759,6 +905,17 @@ export default function FixedCostPaymentManager({
                             <CreditCard className="w-3 h-3 text-amber-400" />
                             <span>{row.isFullLunas ? 'Ubah Bayar' : 'Bayar Toko Ini'}</span>
                           </button>
+
+                          {(row.isFullLunas || row.lunasCount > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => handleCancelItemOrBranchLunas(row.cabang, 'Semua Beban Cabang')}
+                              title="Batalkan status lunas bulan ini untuk cabang ini"
+                              className="px-2 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[10px] transition-all cursor-pointer"
+                            >
+                              Batal Lunas
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -919,8 +1076,7 @@ export default function FixedCostPaymentManager({
                   <button
                     type="button"
                     onClick={() => {
-                      setTargetJenisBiaya('sewa');
-                      setPayNominalCustom(targetCabang.sewa_bulanan || 3500000);
+                      openPayModalFor(targetCabang, 'sewa');
                     }}
                     className={`p-2.5 rounded-xl border text-left font-bold transition-all cursor-pointer ${
                       targetJenisBiaya === 'sewa'
@@ -935,8 +1091,7 @@ export default function FixedCostPaymentManager({
                   <button
                     type="button"
                     onClick={() => {
-                      setTargetJenisBiaya('listrik_wifi');
-                      setPayNominalCustom(targetCabang.listrik_air_bulanan || 650000);
+                      openPayModalFor(targetCabang, 'listrik_wifi');
                     }}
                     className={`p-2.5 rounded-xl border text-left font-bold transition-all cursor-pointer ${
                       targetJenisBiaya === 'listrik_wifi'
@@ -951,8 +1106,7 @@ export default function FixedCostPaymentManager({
                   <button
                     type="button"
                     onClick={() => {
-                      setTargetJenisBiaya('sampah_kebersihan');
-                      setPayNominalCustom(targetCabang.iuran_kebersihan_bulanan || 150000);
+                      openPayModalFor(targetCabang, 'sampah_kebersihan');
                     }}
                     className={`p-2.5 rounded-xl border text-left font-bold transition-all cursor-pointer ${
                       targetJenisBiaya === 'sampah_kebersihan'
@@ -964,19 +1118,37 @@ export default function FixedCostPaymentManager({
                     <span className="font-mono text-xs">{formatRupiah(targetCabang.iuran_kebersihan_bulanan || 150000)}</span>
                   </button>
 
+                  {(targetCabang.biaya_lain_bulanan || 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        openPayModalFor(targetCabang, 'biaya_lain');
+                      }}
+                      className={`p-2.5 rounded-xl border text-left font-bold transition-all cursor-pointer ${
+                        targetJenisBiaya === 'biaya_lain'
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-900 shadow-xs'
+                          : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="block text-[10px] text-slate-400 truncate">4. {targetCabang.keterangan_biaya_lain || 'Beban Tambahan'}</span>
+                      <span className="font-mono text-xs">{formatRupiah(targetCabang.biaya_lain_bulanan || 0)}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {
-                      setTargetJenisBiaya('semua_paket');
-                      setPayNominalCustom((targetCabang.sewa_bulanan || 3500000) + (targetCabang.listrik_air_bulanan || 650000) + (targetCabang.iuran_kebersihan_bulanan || 150000));
+                      openPayModalFor(targetCabang, 'semua_paket');
                     }}
                     className={`p-2.5 rounded-xl border text-left font-bold transition-all cursor-pointer ${
+                      (targetCabang.biaya_lain_bulanan || 0) > 0 ? 'col-span-2' : ''
+                    } ${
                       targetJenisBiaya === 'semua_paket'
                         ? 'border-emerald-600 bg-emerald-50 text-emerald-900 shadow-xs'
                         : 'border-slate-200 text-slate-700 hover:bg-slate-50'
                     }`}
                   >
-                    <span className="block text-[10px] text-slate-400">Paket Semua Beban</span>
+                    <span className="block text-[10px] text-slate-400">Paket Semua Beban ({formatRupiah(getJenisNominal(targetCabang, 'semua_paket'))})</span>
                     <span className="font-mono text-xs text-emerald-700">Lunas Sekaligus</span>
                   </button>
                 </div>

@@ -5182,16 +5182,18 @@ export class PosDatabase {
   // --------------------------------------------------------------------------
   async getFixedCostPayments(periodeBulan?: string, cabangId?: string): Promise<PembayaranFixedCostBulanan[]> {
     let cloudPayments: PembayaranFixedCostBulanan[] = [];
+    let cloudFetchOk = false;
     if (isSupabaseConfigured && supabase) {
       try {
-        let query = supabase.from('pembayaran_fixed_cost_bulanan').select('*').order('created_at', { ascending: false });
+        let query = supabase.from('pembayaran_fixed_cost_bulanan').select('*').order('created_at', { ascending: false }).limit(500);
         if (periodeBulan) query = query.eq('periode_bulan', periodeBulan);
         if (cabangId && cabangId !== 'all') {
           const targetUuid = getBranchUuid(cabangId);
           if (targetUuid) query = query.eq('cabang_id', targetUuid);
         }
-        const { data, error } = await query;
+        const { data, error } = await withQueryTimeout(query);
         if (!error && data) {
+          cloudFetchOk = true;
           cloudPayments = data.map((d: any) => ({
             id: d.id,
             cabang_id: d.cabang_id,
@@ -5214,34 +5216,81 @@ export class PosDatabase {
       }
     }
 
-    const all = loadLocal<PembayaranFixedCostBulanan[]>(STORAGE_KEYS.FIXED_COST_PAYMENTS, INITIAL_FIXED_COST_PAYMENTS);
-    const combinedMap = new Map<string, PembayaranFixedCostBulanan>();
-    for (const p of cloudPayments) {
-      combinedMap.set(p.id, p);
-    }
-    for (const p of all) {
-      if (!combinedMap.has(p.id)) {
-        combinedMap.set(p.id, {
-          ...p,
-          cabang_nama: resolveLiveBranchName(p.cabang_id, p.cabang_nama)
+    if (cloudFetchOk) {
+      if (!periodeBulan && (!cabangId || cabangId === 'all')) {
+        saveLocalCache(STORAGE_KEYS.FIXED_COST_PAYMENTS, cloudPayments);
+      } else {
+        const existingLocal = loadLocal<PembayaranFixedCostBulanan[]>(STORAGE_KEYS.FIXED_COST_PAYMENTS, []);
+        const remainingLocal = existingLocal.filter(p => {
+          const matchPeriode = !periodeBulan || p.periode_bulan === periodeBulan;
+          const matchCabang = !cabangId || cabangId === 'all' || isBranchMatch(p.cabang_id, cabangId);
+          return !(matchPeriode && matchCabang);
         });
+        saveLocalCache(STORAGE_KEYS.FIXED_COST_PAYMENTS, [...cloudPayments, ...remainingLocal]);
       }
+      return cloudPayments;
     }
 
-    const combined = Array.from(combinedMap.values());
-    return combined.filter(p => {
-      if (periodeBulan && p.periode_bulan !== periodeBulan) return false;
-      if (cabangId && cabangId !== 'all' && !isBranchMatch(p.cabang_id, cabangId)) return false;
-      return true;
-    });
+    const defaultLocal = isSupabaseConfigured ? [] : INITIAL_FIXED_COST_PAYMENTS;
+    const all = loadLocal<PembayaranFixedCostBulanan[]>(STORAGE_KEYS.FIXED_COST_PAYMENTS, defaultLocal);
+    return all
+      .map(p => ({
+        ...p,
+        cabang_nama: resolveLiveBranchName(p.cabang_id, p.cabang_nama),
+      }))
+      .filter(p => {
+        if (periodeBulan && p.periode_bulan !== periodeBulan) return false;
+        if (cabangId && cabangId !== 'all' && !isBranchMatch(p.cabang_id, cabangId)) return false;
+        return true;
+      });
   }
 
   async saveFixedCostPayment(data: Partial<PembayaranFixedCostBulanan>): Promise<PembayaranFixedCostBulanan> {
-    const all = loadLocal<PembayaranFixedCostBulanan[]>(STORAGE_KEYS.FIXED_COST_PAYMENTS, INITIAL_FIXED_COST_PAYMENTS);
-    const existingIndex = all.findIndex(p => p.id === data.id);
+    const defaultLocal = isSupabaseConfigured ? [] : INITIAL_FIXED_COST_PAYMENTS;
+    const all = loadLocal<PembayaranFixedCostBulanan[]>(STORAGE_KEYS.FIXED_COST_PAYMENTS, defaultLocal);
     const now = new Date().toISOString();
     const branchUuid = getBranchUuid(data.cabang_id) || CABANG_MAP_INFO[0].uuid;
-    const paymentId = (data.id && isValidUuid(data.id)) ? data.id : generateUUID();
+    const targetPeriode = data.periode_bulan || this.getWibDateString().slice(0, 7);
+    const targetJenis = data.jenis_biaya || 'sewa';
+
+    // Deduplikasi: cocokkan berdasarkan id ATAU (cabang_id + periode_bulan + jenis_biaya) agar tidak menumpuk baris ganda
+    let existingIndex = data.id ? all.findIndex(p => p.id === data.id) : -1;
+    if (existingIndex < 0) {
+      existingIndex = all.findIndex(
+        p =>
+          isBranchMatch(p.cabang_id, branchUuid) &&
+          p.periode_bulan === targetPeriode &&
+          p.jenis_biaya === targetJenis
+      );
+    }
+
+    let cloudExistingId: string | null = null;
+    if (existingIndex < 0 && isSupabaseConfigured && supabase) {
+      try {
+        const { data: existingCloud } = await withQueryTimeout(
+          supabase
+            .from('pembayaran_fixed_cost_bulanan')
+            .select('id')
+            .eq('cabang_id', branchUuid)
+            .eq('periode_bulan', targetPeriode)
+            .eq('jenis_biaya', targetJenis)
+            .limit(1)
+            .maybeSingle()
+        );
+        if (existingCloud?.id) {
+          cloudExistingId = existingCloud.id;
+        }
+      } catch {
+        // lanjut pakai UUID baru
+      }
+    }
+
+    const paymentId =
+      existingIndex >= 0 && isValidUuid(all[existingIndex].id)
+        ? all[existingIndex].id
+        : cloudExistingId && isValidUuid(cloudExistingId)
+          ? cloudExistingId
+          : (data.id && isValidUuid(data.id) ? data.id : generateUUID());
 
     let updatedItem: PembayaranFixedCostBulanan;
 
@@ -5249,8 +5298,11 @@ export class PosDatabase {
       updatedItem = {
         ...all[existingIndex],
         ...data,
+        id: paymentId,
         cabang_id: branchUuid,
         cabang_nama: data.cabang_nama || getBranchName(branchUuid),
+        periode_bulan: targetPeriode,
+        jenis_biaya: targetJenis,
         updated_at: now
       };
       all[existingIndex] = updatedItem;
@@ -5259,8 +5311,8 @@ export class PosDatabase {
         id: paymentId,
         cabang_id: branchUuid,
         cabang_nama: data.cabang_nama || getBranchName(branchUuid),
-        periode_bulan: data.periode_bulan || '2026-10',
-        jenis_biaya: data.jenis_biaya || 'sewa',
+        periode_bulan: targetPeriode,
+        jenis_biaya: targetJenis,
         nama_biaya: data.nama_biaya || 'Biaya Tetap',
         nominal: data.nominal || 0,
         status: data.status || 'lunas',
@@ -5292,7 +5344,7 @@ export class PosDatabase {
           catatan: updatedItem.catatan || null,
           dibayar_oleh: updatedItem.dibayar_oleh,
           updated_at: now
-        }]);
+        }], { onConflict: 'id' });
       } catch (e) {
         console.warn('Supabase saveFixedCostPayment error:', e);
       }
@@ -5415,7 +5467,7 @@ export class PosDatabase {
   }
 
   async deleteFixedCostPayment(id: string): Promise<boolean> {
-    const all = loadLocal<PembayaranFixedCostBulanan[]>(STORAGE_KEYS.FIXED_COST_PAYMENTS, INITIAL_FIXED_COST_PAYMENTS);
+    const all = loadLocal<PembayaranFixedCostBulanan[]>(STORAGE_KEYS.FIXED_COST_PAYMENTS, isSupabaseConfigured ? [] : INITIAL_FIXED_COST_PAYMENTS);
     const filtered = all.filter(p => p.id !== id);
     saveLocal(STORAGE_KEYS.FIXED_COST_PAYMENTS, filtered);
 
@@ -5429,6 +5481,35 @@ export class PosDatabase {
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('pak_agan_db_updated'));
+    }
+    return true;
+  }
+
+  async resetFixedCostLunas(periodeBulan: string, cabangId?: string): Promise<boolean> {
+    const all = loadLocal<PembayaranFixedCostBulanan[]>(STORAGE_KEYS.FIXED_COST_PAYMENTS, isSupabaseConfigured ? [] : INITIAL_FIXED_COST_PAYMENTS);
+    const branchUuid = cabangId && cabangId !== 'all' ? getBranchUuid(cabangId) || cabangId : null;
+    const filtered = all.filter(p => {
+      if (p.periode_bulan !== periodeBulan) return true;
+      if (branchUuid && !isBranchMatch(p.cabang_id, branchUuid)) return true;
+      return false;
+    });
+    saveLocal(STORAGE_KEYS.FIXED_COST_PAYMENTS, filtered);
+
+    if (isSupabaseConfigured && supabase) {
+      try {
+        let delQuery = supabase.from('pembayaran_fixed_cost_bulanan').delete().eq('periode_bulan', periodeBulan);
+        if (branchUuid) {
+          delQuery = delQuery.eq('cabang_id', branchUuid);
+        }
+        await withQueryTimeout(delQuery);
+      } catch (e) {
+        console.warn('Supabase resetFixedCostLunas error:', e);
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('pak_agan_db_updated'));
+      window.dispatchEvent(new Event('storage'));
     }
     return true;
   }

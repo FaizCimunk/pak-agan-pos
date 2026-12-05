@@ -832,17 +832,19 @@ export default function AdminDashboardPage() {
       const sewaPay = fixedCostPayments.find(p => isBranchMatch(p.cabang_id, cabang.id) && p.periode_bulan === currentMonthKey && (p.jenis_biaya === 'sewa' || p.jenis_biaya === 'semua_paket'));
       const wifiPay = fixedCostPayments.find(p => isBranchMatch(p.cabang_id, cabang.id) && p.periode_bulan === currentMonthKey && (p.jenis_biaya === 'listrik_wifi' || p.jenis_biaya === 'semua_paket'));
       const iuranPay = fixedCostPayments.find(p => isBranchMatch(p.cabang_id, cabang.id) && p.periode_bulan === currentMonthKey && (p.jenis_biaya === 'sampah_kebersihan' || p.jenis_biaya === 'semua_paket'));
+      const lainPay = fixedCostPayments.find(p => isBranchMatch(p.cabang_id, cabang.id) && p.periode_bulan === currentMonthKey && (p.jenis_biaya === 'biaya_lain' || p.jenis_biaya === 'semua_paket'));
       const paketPay = fixedCostPayments.find(p => isBranchMatch(p.cabang_id, cabang.id) && p.periode_bulan === currentMonthKey && p.jenis_biaya === 'semua_paket');
 
       const isSewaPaid = sewaPay?.status === 'lunas' || paketPay?.status === 'lunas';
       const isWifiPaid = wifiPay?.status === 'lunas' || paketPay?.status === 'lunas';
       const isIuranPaid = iuranPay?.status === 'lunas' || paketPay?.status === 'lunas';
-      const isBranchFullyPaid = (isSewaPaid && isWifiPaid && isIuranPaid) || paketPay?.status === 'lunas';
+      const isLainPaid = lainPay?.status === 'lunas' || paketPay?.status === 'lunas' || biayaLainHarian <= 0;
+      const isBranchFullyPaid = (isSewaPaid && isWifiPaid && isIuranPaid && isLainPaid) || paketPay?.status === 'lunas';
 
       const effectiveSewaHarian = fixedCostDeductionMode === 'kas_riil' && isSewaPaid ? 0 : sewaHarian;
       const effectiveWifiHarian = fixedCostDeductionMode === 'kas_riil' && isWifiPaid ? 0 : wifiListrikHarian;
       const effectiveIuranHarian = fixedCostDeductionMode === 'kas_riil' && isIuranPaid ? 0 : iuranHarian;
-      const effectiveBiayaLainHarian = fixedCostDeductionMode === 'kas_riil' && isBranchFullyPaid ? 0 : biayaLainHarian;
+      const effectiveBiayaLainHarian = fixedCostDeductionMode === 'kas_riil' && (isLainPaid || isBranchFullyPaid) ? 0 : biayaLainHarian;
       const effectiveFixedCost = effectiveSewaHarian + effectiveWifiHarian + effectiveIuranHarian + effectiveBiayaLainHarian;
 
       // 2. Upah Karyawan:
@@ -1114,12 +1116,14 @@ export default function AdminDashboardPage() {
       const sewaPay = fixedCostPayments.find(p => isBranchMatch(p.cabang_id, b.cabang.id) && p.periode_bulan === currentMonthKey && (p.jenis_biaya === 'sewa' || p.jenis_biaya === 'semua_paket'));
       const wifiPay = fixedCostPayments.find(p => isBranchMatch(p.cabang_id, b.cabang.id) && p.periode_bulan === currentMonthKey && (p.jenis_biaya === 'listrik_wifi' || p.jenis_biaya === 'semua_paket'));
       const iuranPay = fixedCostPayments.find(p => isBranchMatch(p.cabang_id, b.cabang.id) && p.periode_bulan === currentMonthKey && (p.jenis_biaya === 'sampah_kebersihan' || p.jenis_biaya === 'semua_paket'));
+      const lainPay = fixedCostPayments.find(p => isBranchMatch(p.cabang_id, b.cabang.id) && p.periode_bulan === currentMonthKey && (p.jenis_biaya === 'biaya_lain' || p.jenis_biaya === 'semua_paket'));
       const paketPay = fixedCostPayments.find(p => isBranchMatch(p.cabang_id, b.cabang.id) && p.periode_bulan === currentMonthKey && p.jenis_biaya === 'semua_paket');
 
       const isSewaPaid = sewaPay?.status === 'lunas' || paketPay?.status === 'lunas';
       const isWifiPaid = wifiPay?.status === 'lunas' || paketPay?.status === 'lunas';
       const isIuranPaid = iuranPay?.status === 'lunas' || paketPay?.status === 'lunas';
-      const isBranchFullyPaid = (isSewaPaid && isWifiPaid && isIuranPaid) || paketPay?.status === 'lunas';
+      const isLainPaid = lainPay?.status === 'lunas' || paketPay?.status === 'lunas' || (b.biayaLainHarian || 0) <= 0;
+      const isBranchFullyPaid = (isSewaPaid && isWifiPaid && isIuranPaid && isLainPaid) || paketPay?.status === 'lunas';
 
       if (isBranchFullyPaid) {
         fullySettledBranchCount++;
@@ -1129,7 +1133,7 @@ export default function AdminDashboardPage() {
         effectiveSewa += isSewaPaid ? 0 : b.sewaHarian;
         effectiveWifi += isWifiPaid ? 0 : b.wifiListrikHarian;
         effectiveIuran += isIuranPaid ? 0 : b.iuranHarian;
-        effectiveLain += isBranchFullyPaid ? 0 : (b.biayaLainHarian || 0);
+        effectiveLain += (isLainPaid || isBranchFullyPaid) ? 0 : (b.biayaLainHarian || 0);
       } else {
         effectiveSewa += b.sewaHarian;
         effectiveWifi += b.wifiListrikHarian;
