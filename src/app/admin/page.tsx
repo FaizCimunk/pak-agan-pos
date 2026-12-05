@@ -122,6 +122,122 @@ export default function AdminDashboardPage() {
     setSelectedBossSummaryDate(getTodayDateString(base));
   };
 
+  // Status sinkronisasi Cloudflare D1 + Pemulihan 1-klik langsung dari memori browser Admin
+  const [d1SyncStatus, setD1SyncStatus] = useState<{
+    checked: boolean;
+    cabang: number;
+    menu: number;
+    karyawan: number;
+    localCabang: number;
+    localMenu: number;
+    localKaryawan: number;
+  } | null>(null);
+  const [d1Restoring, setD1Restoring] = useState<boolean>(false);
+  const [d1RestoreMsg, setD1RestoreMsg] = useState<string>('');
+  const d1FileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const checkD1SyncStatus = useCallback(async () => {
+    try {
+      const [stats, localSnap] = await Promise.all([
+        db.getDatabaseHealthStats(90),
+        Promise.resolve(db.exportLocalBrowserSnapshot())
+      ]);
+      setD1SyncStatus({
+        checked: true,
+        cabang: Number(stats?.counts?.cabang || 0),
+        menu: Number(stats?.counts?.menu || 0),
+        karyawan: Number(stats?.counts?.karyawan || 0),
+        localCabang: Number(localSnap?.counts?.cabang || 0),
+        localMenu: Number(localSnap?.counts?.menu || 0),
+        localKaryawan: Number(localSnap?.counts?.karyawan || 0)
+      });
+    } catch (err) {
+      console.warn('checkD1SyncStatus error:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    checkD1SyncStatus();
+  }, [isAuthenticated, checkD1SyncStatus]);
+
+  const handleRestoreBrowserSnapshotToD1 = async () => {
+    setD1Restoring(true);
+    setD1RestoreMsg('');
+    try {
+      const snap = db.exportLocalBrowserSnapshot();
+      const totalLocal =
+        snap.counts.cabang +
+        snap.counts.menu +
+        snap.counts.karyawan +
+        snap.counts.fixedCost +
+        snap.counts.expenses;
+      if (totalLocal === 0) {
+        setD1RestoreMsg(
+          'Memori browser ini tidak menyimpan data cabang/menu. Silakan buka di browser laptop yang tadi menampilkan 10 Cabang/Menu atau unggah file backup .JSON.'
+        );
+        return;
+      }
+      const res = await db.restoreMasterSnapshotToSupabase(snap.payload);
+      await checkD1SyncStatus();
+      await refreshAllData();
+      const r = res.restoredCounts || {};
+      const detail = `Cabang: ${r.cabang ?? 0}, Menu: ${r.menu ?? 0}, Staf: ${r.karyawan ?? 0}, FixedCost: ${r.fixedCost ?? 0}, Kasbon/Belanja: ${r.expenses ?? 0}`;
+      setD1RestoreMsg(
+        `BERHASIL masuk ke Cloudflare D1! (${detail}). Semua APK kasir sekarang sudah bisa dibuka & login ulang.${
+          res.notes && res.notes.length > 0 ? ' Catatan: ' + res.notes.slice(0, 2).join('; ') : ''
+        }`
+      );
+    } catch (err: any) {
+      setD1RestoreMsg(`Gagal memulihkan ke D1: ${err?.message || 'Coba ulangi beberapa detik lagi.'}`);
+    } finally {
+      setD1Restoring(false);
+    }
+  };
+
+  const handleDownloadBrowserSnapshotJson = () => {
+    try {
+      const snap = db.exportLocalBrowserSnapshot();
+      const blob = new Blob([JSON.stringify(snap.payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `backup-pak-agan-${getTodayDateString()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setD1RestoreMsg(
+        `File backup .JSON berhasil diunduh (Cabang: ${snap.counts.cabang}, Menu: ${snap.counts.menu}, Staf: ${snap.counts.karyawan}).`
+      );
+    } catch (err: any) {
+      setD1RestoreMsg(`Gagal mengunduh JSON: ${err?.message || 'Unknown error'}`);
+    }
+  };
+
+  const handleUploadSnapshotJsonToD1 = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setD1Restoring(true);
+    setD1RestoreMsg('');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await db.restoreMasterSnapshotToSupabase(parsed);
+      await checkD1SyncStatus();
+      await refreshAllData();
+      const r = res.restoredCounts || {};
+      setD1RestoreMsg(
+        `BERHASIL pulihkan file "${file.name}" ke Cloudflare D1! (Cabang: ${r.cabang ?? 0}, Menu: ${r.menu ?? 0}, Staf: ${r.karyawan ?? 0}).`
+      );
+    } catch (err: any) {
+      setD1RestoreMsg(`Gagal membaca/memulihkan file JSON: ${err?.message || 'Format tidak valid'}`);
+    } finally {
+      setD1Restoring(false);
+      e.target.value = '';
+    }
+  };
+
   // Modals
   const [selectedCabangForEdit, setSelectedCabangForEdit] = useState<Cabang | null>(null);
   const [selectedCabangForFixedCost, setSelectedCabangForFixedCost] = useState<Cabang | null>(null);
@@ -1233,6 +1349,71 @@ export default function AdminDashboardPage() {
             )}
           </button>
         </div>
+
+        {/* BANNER PEMULIHAN D1 OTOMATIS (Hanya muncul saat Cloudflare D1 masih kosong cabang/menu) */}
+        {((d1SyncStatus?.checked && (d1SyncStatus.cabang === 0 || d1SyncStatus.menu === 0)) || d1RestoreMsg) && (
+          <div className="mb-4 rounded-2xl border-2 border-amber-400 bg-gradient-to-br from-amber-50 via-white to-emerald-50 p-4 shadow-md">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span className="text-xs font-black uppercase tracking-wider text-amber-900">
+                    Aktivasi Server Baru Cloudflare D1 (1 Klik dari Browser Ini)
+                  </span>
+                </div>
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  Server baru Cloudflare D1 masih kosong ({' '}
+                  <strong>Cloud D1:</strong> Cabang {d1SyncStatus?.cabang ?? 0}, Menu {d1SyncStatus?.menu ?? 0}, Staf{' '}
+                  {d1SyncStatus?.karyawan ?? 0} |{' '}
+                  <strong className="text-emerald-800">Memori Browser Ini:</strong> Cabang{' '}
+                  {d1SyncStatus?.localCabang ?? 0}, Menu {d1SyncStatus?.localMenu ?? 0}, Staf{' '}
+                  {d1SyncStatus?.localKaryawan ?? 0} ). Klik tombol hijau di bawah agar seluruh APK kasir langsung bisa dibuka &amp; login lagi.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={d1Restoring}
+                  onClick={handleRestoreBrowserSnapshotToD1}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-black shadow-md shadow-emerald-900/20 btn-tactile"
+                >
+                  <RotateCcw className={`w-3.5 h-3.5 ${d1Restoring ? 'animate-spin' : ''}`} />
+                  <span>{d1Restoring ? 'Menyinkronkan ke D1...' : 'Pulihkan Sekarang ke Cloudflare D1'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={d1Restoring}
+                  onClick={handleDownloadBrowserSnapshotJson}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>Backup .JSON</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={d1Restoring}
+                  onClick={() => d1FileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Unggah .JSON</span>
+                </button>
+                <input
+                  ref={d1FileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleUploadSnapshotJsonToD1}
+                  className="hidden"
+                />
+              </div>
+            </div>
+            {d1RestoreMsg && (
+              <div className="mt-2.5 rounded-xl bg-white/90 border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-950">
+                {d1RestoreMsg}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* ===================================================================== */}
         {/* MENU 1: RINGKASAN & 10 CABANG (ATAS: LAPORAN KASIR -> BAWAH: BERSIH) */}
