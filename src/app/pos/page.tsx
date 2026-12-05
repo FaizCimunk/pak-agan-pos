@@ -16,6 +16,7 @@ import DailyBranchReportModal from '@/components/DailyBranchReportModal';
 import DailyMaterialStockModal from '@/components/DailyMaterialStockModal';
 import KitchenTicketModal from '@/components/KitchenTicketModal';
 import OpenBillsModal from '@/components/OpenBillsModal';
+import RecentReceiptsModal from '@/components/RecentReceiptsModal';
 
 import { 
   Cabang, 
@@ -63,6 +64,7 @@ export default function PosPage() {
   const [isReceiptOpen, setIsReceiptOpen] = useState<boolean>(false);
   const [isKitchenModalOpen, setIsKitchenModalOpen] = useState<boolean>(false);
   const [isOpenBillsModalOpen, setIsOpenBillsModalOpen] = useState<boolean>(false);
+  const [isRecentReceiptsOpen, setIsRecentReceiptsOpen] = useState<boolean>(false);
   const [isExpenseOpen, setIsExpenseOpen] = useState<boolean>(false);
   const [isAttendanceOpen, setIsAttendanceOpen] = useState<boolean>(false);
   const [isDeviceSetupOpen, setIsDeviceSetupOpen] = useState<boolean>(false);
@@ -838,6 +840,8 @@ export default function PosPage() {
       setEditingBill(null);
     }
 
+    setTransaksiList(prev => [savedTrx, ...prev.filter(t => t.id !== savedTrx.id)]);
+
     if (activeShift) {
       const refreshed = await db.calculateShiftBalance(activeShift);
       setActiveShift(refreshed);
@@ -904,6 +908,7 @@ export default function PosPage() {
         onDeviceSettingsClick={() => setIsDeviceSetupOpen(true)}
         onOpenBillsClick={() => setIsOpenBillsModalOpen(true)}
         openBillsCount={openBills.length}
+        onRecentReceiptsClick={() => setIsRecentReceiptsOpen(true)}
         orientationMode={orientationMode}
         onToggleOrientation={handleToggleOrientation}
         orientationFeedback={orientationFeedback}
@@ -1144,6 +1149,25 @@ export default function PosPage() {
           onPrintKitchenTicket={handlePrintOpenBillKitchenTicket}
           onCancelBill={handleCancelOpenBill}
           onEditBill={handleEditOpenBill}
+        />
+      )}
+
+      {isRecentReceiptsOpen && currentCabang && (
+        <RecentReceiptsModal
+          transaksiList={transaksiList}
+          cabangNama={currentCabang.nama}
+          onClose={() => setIsRecentReceiptsOpen(false)}
+          onReprintReceipt={(trx) => {
+            setIsRecentReceiptsOpen(false);
+            setLastAutoPrinted(false);
+            setLastTransaksi(trx);
+            setIsReceiptOpen(true);
+          }}
+          onReprintKitchenTicket={(trx) => {
+            setIsRecentReceiptsOpen(false);
+            setKitchenTicketTrx(trx);
+            setIsKitchenModalOpen(true);
+          }}
         />
       )}
 

@@ -43,6 +43,7 @@ interface PosHeaderProps {
   onDeviceSettingsClick: () => void;
   onOpenBillsClick?: () => void;
   openBillsCount?: number;
+  onRecentReceiptsClick?: () => void;
   orientationMode?: 'portrait' | 'landscape';
   onToggleOrientation?: () => void;
   orientationFeedback?: string | null;
@@ -60,6 +61,7 @@ export default function PosHeader({
   onDeviceSettingsClick,
   onOpenBillsClick,
   openBillsCount = 0,
+  onRecentReceiptsClick,
   orientationMode = 'portrait',
   onToggleOrientation,
   orientationFeedback = null,
@@ -634,7 +636,7 @@ export default function PosHeader({
                     setIsMenuOpen(false);
                     onOpenBillsClick?.();
                   }}
-                  className="flex items-center p-2.5 sm:p-3 rounded-xl sm:rounded-2xl bg-amber-50 hover:bg-amber-100/90 border border-amber-300 text-left transition-all btn-tactile group shadow-2xs sm:col-span-2"
+                  className="flex items-center p-2.5 sm:p-3 rounded-xl sm:rounded-2xl bg-amber-50 hover:bg-amber-100/90 border border-amber-300 text-left transition-all btn-tactile group shadow-2xs"
                 >
                   <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-600 text-white flex items-center justify-center shrink-0 mr-2.5 shadow-xs">
                     <Clock className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
@@ -642,14 +644,41 @@ export default function PosHeader({
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-1 mb-0.5">
                       <span className="font-black text-amber-950 text-xs sm:text-sm truncate">
-                        Tagihan / Pesanan Aktif (Bayar Nanti)
+                        Tagihan (Bayar Nanti)
                       </span>
                       <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-amber-200 text-amber-950 border border-amber-400 shrink-0">
-                        {openBillsCount} Pesanan Aktif
+                        {openBillsCount} Aktif
                       </span>
                     </div>
                     <p className="text-[11px] text-amber-900/80 font-normal leading-tight line-clamp-1">
                       Kelola pesanan belum lunas, cetak tiket dapur &amp; pelunasan.
+                    </p>
+                  </div>
+                </button>
+
+                {/* Tile 0B: Riwayat Struk & Cetak Ulang */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    onRecentReceiptsClick?.();
+                  }}
+                  className="flex items-center p-2.5 sm:p-3 rounded-xl sm:rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-300 text-left transition-all btn-tactile group shadow-2xs"
+                >
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-900 text-amber-300 flex items-center justify-center shrink-0 mr-2.5 shadow-xs">
+                    <FileText className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-1 mb-0.5">
+                      <span className="font-black text-slate-900 text-xs sm:text-sm truncate">
+                        Cetak Ulang Struk
+                      </span>
+                      <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 shrink-0">
+                        Sobek / Dapur
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 font-normal leading-tight line-clamp-1">
+                      Cetak ulang struk pembeli atau tiket dapur transaksi lunas.
                     </p>
                   </div>
                 </button>
