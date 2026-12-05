@@ -54,7 +54,7 @@ export default function LoginPage() {
       if (userStr) {
         try {
           const user = JSON.parse(userStr);
-          if (user.role === 'kasir' || kasirSession || lockedCabangId) {
+          if (user.role === 'kasir' || (kasirSession && user.role !== 'owner')) {
             window.location.replace('/pos');
             return;
           }
@@ -316,7 +316,7 @@ export default function LoginPage() {
                 <div className="flex items-center gap-1.5 font-extrabold text-emerald-950 truncate">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                   <span className="truncate">
-                    {deviceBranch ? `HP Cabang: ${deviceBranch.nama}` : 'Memori Offline HP Siap'}
+                    {deviceBranch ? `Cabang Terakhir HP: ${deviceBranch.nama}` : 'Memori Offline HP Siap'}
                   </span>
                 </div>
                 <div className="text-[10.5px] text-emerald-800/90 font-semibold mt-0.5 truncate">
@@ -346,13 +346,19 @@ export default function LoginPage() {
                 <label className="text-xs font-extrabold text-slate-800">
                   Username:
                 </label>
-                {identifier && (
+                {(identifier || deviceBranch) && (
                   <button
                     type="button"
-                    onClick={() => setIdentifier('')}
+                    onClick={() => {
+                      setIdentifier('');
+                      setDeviceBranch(null);
+                      if (typeof window !== 'undefined') {
+                        localStorage.removeItem('pakagan_device_cabang_id');
+                      }
+                    }}
                     className="text-[10.5px] text-slate-500 hover:text-emerald-800 font-bold hover:underline cursor-pointer"
                   >
-                    Ganti Akun
+                    Ganti Cabang / Akun
                   </button>
                 )}
               </div>
