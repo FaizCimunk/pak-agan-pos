@@ -123,7 +123,10 @@ export default function PosHeader({
   };
 
   const handleLogout = () => {
-    if (confirm('Keluar dari sesi tablet kasir?')) {
+    const confirmMsg = activeShift
+      ? 'PERHATIAN: Shift kasir saat ini masih AKTIF dan belum Tutup Shift!\n\nSaldo kas laci & nota sementara hanya tersimpan di memori perangkat/browser ini sampai tombol Tutup Shift ditekan.\n\nYakin keluar sementara dari sesi login?'
+      : 'Keluar dari sesi tablet kasir?';
+    if (confirm(confirmMsg)) {
       if (typeof window !== 'undefined') {
         sessionStorage.removeItem('pakagan_kasir_session');
         sessionStorage.removeItem('pakagan_user');

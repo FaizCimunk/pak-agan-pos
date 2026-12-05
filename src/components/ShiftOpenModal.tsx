@@ -24,17 +24,33 @@ export default function ShiftOpenModal({
   const [modalAwalInput, setModalAwalInput] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
+  const [checkingConflict, setCheckingConflict] = useState<boolean>(true);
   const [existingShift, setExistingShift] = useState<any>(null);
+  const [otherDeviceShift, setOtherDeviceShift] = useState<any>(null);
 
-  React.useEffect(() => {
-    const checkActive = async () => {
+  const checkActiveStatus = React.useCallback(async () => {
+    setCheckingConflict(true);
+    try {
       const active = await db.getActiveShift(cabang.id);
       if (active && active.status === 'open') {
         setExistingShift(active);
+        setOtherDeviceShift(null);
+        return;
       }
-    };
-    checkActive();
+      const conflictRes = await db.checkOtherDeviceOpenShift(cabang.id);
+      if (conflictRes.conflict && conflictRes.shift) {
+        setOtherDeviceShift(conflictRes.shift);
+      } else {
+        setOtherDeviceShift(null);
+      }
+    } finally {
+      setCheckingConflict(false);
+    }
   }, [cabang.id]);
+
+  React.useEffect(() => {
+    checkActiveStatus();
+  }, [checkActiveStatus]);
 
   const quickModalOptions = [0, 50000, 100000, 150000, 200000, 300000, 500000];
   const parsedModalAwal = modalAwalInput.trim() === '' ? 0 : Number(modalAwalInput) || 0;
@@ -82,6 +98,9 @@ export default function ShiftOpenModal({
       onSuccess(shift);
     } catch (err: any) {
       setErrorMsg(err.message || 'Gagal membuka shift');
+      if (String(err?.message || '').includes('DITOLAK:')) {
+        void checkActiveStatus();
+      }
     } finally {
       setLoading(false);
       isSubmittingRef.current = false;
@@ -119,6 +138,51 @@ export default function ShiftOpenModal({
           >
             Lanjut Melayani Transaksi Kasir
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (otherDeviceShift) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/65 backdrop-blur-sm animate-fadeIn">
+        <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-rose-200 p-6 text-center space-y-4">
+          <div className="w-16 h-16 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center mx-auto border-2 border-rose-300">
+            <Lock className="w-7 h-7" />
+          </div>
+          <div>
+            <span className="inline-block px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-black uppercase tracking-wider mb-1.5">
+              Ditolak Otomatis • Shift Aktif di HP Lain
+            </span>
+            <h3 className="text-lg font-black text-slate-900">Cabang Sedang Buka Shift di Perangkat Lain</h3>
+            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+              Laci kasir <strong className="text-slate-900">{cabang.nama}</strong> saat ini sedang aktif dibuka di HP/perangkat lain sejak pukul{' '}
+              <strong>{formatWaktu(otherDeviceShift.waktu_buka)}</strong>.
+            </p>
+          </div>
+          <div className="p-3.5 bg-amber-50 rounded-2xl border border-amber-200 text-xs text-amber-900 font-semibold text-left space-y-1">
+            <div>1 cabang hanya diperbolehkan <strong>1 HP aktif</strong> dalam waktu bersamaan agar kas laci tidak terpecah.</div>
+            <div className="text-[11px] text-amber-800">
+              Silakan tekan <strong>Tutup Shift</strong> di HP pertama terlebih dahulu sebelum membuka shift baru di HP ini.
+            </div>
+          </div>
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors"
+            >
+              Tutup
+            </button>
+            <button
+              type="button"
+              onClick={checkActiveStatus}
+              disabled={checkingConflict}
+              className="flex-1 py-2.5 rounded-xl bg-brand-primary hover:bg-brand-dark text-white font-extrabold text-xs transition-colors shadow-md shadow-brand-dark/20"
+            >
+              {checkingConflict ? 'Memeriksa...' : 'Cek Ulang Status'}
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -267,10 +331,10 @@ export default function ShiftOpenModal({
           </button>
           <button
             onClick={handleOpenShift}
-            disabled={loading}
+            disabled={loading || checkingConflict}
             className="px-6 py-2.5 rounded-xl font-extrabold text-xs bg-brand-primary hover:bg-brand-dark text-white shadow-md shadow-brand-dark/20 transition-all btn-tactile"
           >
-            {loading ? 'Memverifikasi...' : 'Buka Shift & Kunci PJ'}
+            {checkingConflict ? 'Mengecek Cabang...' : loading ? 'Memverifikasi...' : 'Buka Shift & Kunci PJ'}
           </button>
         </div>
 
