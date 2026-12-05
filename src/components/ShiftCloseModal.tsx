@@ -211,11 +211,11 @@ export default function ShiftCloseModal({
     }
   };
 
-  if (closedResult) {
-    const waHref = buildOwnerWhatsAppUrl(closedResult);
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/70 backdrop-blur-sm animate-fadeIn">
-        <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-100 overflow-hidden p-5 sm:p-6 space-y-4">
+    if (closedResult) {
+      const waHref = buildOwnerWhatsAppUrl(closedResult);
+      return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-3 bg-slate-900/70 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white rounded-2xl sm:rounded-3xl max-w-md sm:max-w-xl w-full max-h-[95dvh] overflow-y-auto shadow-2xl border border-slate-100 p-4 sm:p-6 space-y-3.5">
           <div className="text-center space-y-2">
             <div className={`w-14 h-14 rounded-2xl mx-auto flex items-center justify-center ${
               standaloneOffline ? 'bg-amber-100 text-amber-700 border border-amber-300' : 'bg-emerald-100 text-emerald-700 border border-emerald-300'
@@ -311,8 +311,8 @@ export default function ShiftCloseModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-1 sm:p-3 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-      <div className="bg-white rounded-2xl sm:rounded-3xl max-w-xl w-full h-full sm:h-auto max-h-[98vh] shadow-2xl border border-slate-100 overflow-hidden flex flex-col min-h-0">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-3 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+      <div className="bg-white rounded-2xl sm:rounded-3xl max-w-xl sm:max-w-2xl w-full h-full sm:h-auto max-h-[96dvh] shadow-2xl border border-slate-100 overflow-hidden flex flex-col min-h-0">
         
         {/* Header - Compact for Landscape */}
         <div className="px-4 py-2 sm:px-5 sm:py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70 shrink-0">

@@ -105,11 +105,11 @@ export default function ReceiptModal({
   return (
     <>
       {/* 1. ON-SCREEN MODAL: Kasgo Checkout Screen */}
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/70 backdrop-blur-sm animate-fadeIn print:hidden">
-        <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-100 overflow-hidden flex flex-col max-h-[94vh]">
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-3 bg-slate-900/70 backdrop-blur-sm animate-fadeIn print:hidden">
+        <div className="bg-white rounded-2xl sm:rounded-3xl max-w-md sm:max-w-xl w-full shadow-2xl border border-slate-100 overflow-hidden flex flex-col max-h-[95dvh] min-h-0">
           
           {/* Top Minimal Bar */}
-          <div className="px-5 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
+          <div className="px-4 py-2 sm:px-5 sm:py-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/80 shrink-0">
             <div className="flex items-center space-x-2">
               <div className="flex items-center -space-x-1 text-sm">
                 <span>🥞</span>
@@ -129,7 +129,7 @@ export default function ReceiptModal({
           </div>
 
           {/* Content Body */}
-          <div className="p-5 sm:p-6 overflow-y-auto space-y-4 flex-1">
+          <div className="p-3.5 sm:p-5 overflow-y-auto space-y-3 flex-1 min-h-0">
             
             {/* Animated Status Icon & Banner */}
             {transaksi.status === 'cancelled' ? (
@@ -406,7 +406,7 @@ export default function ReceiptModal({
           </div>
 
           {/* Modal Bottom Action: Big Wide Primary Button */}
-          <div className="p-4 border-t border-slate-100 bg-white">
+          <div className="p-3 sm:p-4 border-t border-slate-100 bg-white shrink-0">
             <button
               onClick={onClose}
               className="w-full py-3.5 px-4 rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-sm flex items-center justify-center space-x-2 shadow-lg shadow-emerald-900/20 active:scale-95 transition-all btn-tactile"

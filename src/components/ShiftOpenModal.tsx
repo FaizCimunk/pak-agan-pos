@@ -149,8 +149,8 @@ export default function ShiftOpenModal({
 
   if (existingShift) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-        <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-100 p-6 text-center space-y-4">
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-3 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+        <div className="bg-white rounded-2xl sm:rounded-3xl max-w-md sm:max-w-lg w-full max-h-[95dvh] overflow-y-auto shadow-2xl border border-slate-100 p-5 sm:p-6 text-center space-y-4">
           <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center text-3xl font-black mx-auto border-2 border-emerald-300">
             ✓
           </div>
@@ -185,8 +185,8 @@ export default function ShiftOpenModal({
 
   if (otherDeviceShift) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/65 backdrop-blur-sm animate-fadeIn">
-        <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-rose-200 p-6 text-center space-y-4">
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-3 bg-slate-900/65 backdrop-blur-sm animate-fadeIn">
+        <div className="bg-white rounded-2xl sm:rounded-3xl max-w-md sm:max-w-lg w-full max-h-[95dvh] overflow-y-auto shadow-2xl border border-rose-200 p-5 sm:p-6 text-center space-y-4">
           <div className="w-16 h-16 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center mx-auto border-2 border-rose-300">
             <Lock className="w-7 h-7" />
           </div>
@@ -229,17 +229,17 @@ export default function ShiftOpenModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-      <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-100 overflow-hidden flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-3 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+      <div className="bg-white rounded-2xl sm:rounded-3xl max-w-md sm:max-w-lg w-full max-h-[95dvh] shadow-2xl border border-slate-100 overflow-hidden flex flex-col min-h-0">
         
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-brand-subtle/50">
+        <div className="px-4 py-3 sm:px-6 sm:py-3.5 border-b border-slate-100 flex items-center justify-between bg-brand-subtle/50 shrink-0">
           <div className="flex items-center space-x-2.5">
             <div className="w-8 h-8 rounded-xl bg-brand-primary text-white flex items-center justify-center shadow-sm">
               <Lock className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-base font-extrabold text-slate-900">Buka Shift Laci Kasir</h3>
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900">Buka Shift Laci Kasir</h3>
               <span className="text-[11px] text-slate-500 font-medium">
                 {cabang.nama}
               </span>
@@ -254,7 +254,7 @@ export default function ShiftOpenModal({
         </div>
 
         {/* Form Body */}
-        <div className="p-6 space-y-4">
+        <div className="p-4 sm:p-5 space-y-3.5 overflow-y-auto flex-1 min-h-0">
           
           {errorMsg && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center space-x-2">

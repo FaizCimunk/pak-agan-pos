@@ -537,27 +537,27 @@ export default function PosHeader({
       {/* Kasgo-Style Operational Modal Drawer (Fully Responsive for Landscape & Portrait) */}
       {isMenuOpen && (
         <div 
-          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-1.5 sm:p-3 animate-in fade-in duration-200"
           onClick={() => setIsMenuOpen(false)}
         >
           <div 
-            className="bg-white rounded-2xl sm:rounded-3xl max-w-2xl w-full border border-slate-200 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200 max-h-[94vh] flex flex-col"
+            className="bg-white rounded-2xl sm:rounded-3xl max-w-3xl w-full border border-slate-200 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200 max-h-[96dvh] flex flex-col min-h-0"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Top Color Accent */}
-            <div className="h-1.5 bg-gradient-to-r from-emerald-600 via-amber-500 to-emerald-700 shrink-0" />
+            <div className="h-1 sm:h-1.5 bg-gradient-to-r from-emerald-600 via-amber-500 to-emerald-700 shrink-0" />
 
             {/* Modal Header - Compact for Landscape */}
-            <div className="px-3.5 py-2.5 sm:px-5 sm:py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70 shrink-0">
+            <div className="px-3.5 py-2 sm:px-5 sm:py-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70 shrink-0">
               <div className="flex items-center space-x-2.5 min-w-0">
-                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-700 flex items-center justify-center text-white shadow-xs shrink-0">
-                  <Store className="w-4 h-4 sm:w-5 sm:h-5" />
+                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-emerald-700 flex items-center justify-center text-white shadow-xs shrink-0">
+                  <Store className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-sm sm:text-base font-black text-slate-900 truncate leading-tight">
                     Menu Operasional Toko
                   </h3>
-                  <p className="text-[11px] text-slate-500 font-medium truncate">
+                  <p className="text-[10.5px] sm:text-[11px] text-slate-500 font-medium truncate">
                     {currentCabang?.nama || 'Cabang Resmi'} • Kasir: <span className="font-bold text-slate-700">{shortCashierName}</span>
                   </p>
                 </div>
@@ -566,66 +566,66 @@ export default function PosHeader({
               <button
                 type="button"
                 onClick={() => setIsMenuOpen(false)}
-                className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center transition-colors shrink-0"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center transition-colors shrink-0"
                 title="Tutup Menu"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Dedicated Status Card: Saldo Kas Laci Kasir & Kontrol Shift (Jelas & Bebas Terpotong) */}
-            <div className="mx-3.5 mt-2.5 sm:mx-5 sm:mt-3 p-3 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border border-emerald-200/90 shadow-2xs flex items-center justify-between gap-3 shrink-0">
-              <div className="flex items-center space-x-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-emerald-700 text-white flex items-center justify-center font-bold text-sm shadow-xs shrink-0">
-                  💵
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center space-x-1.5">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
-                      Saldo Kas Laci Kasir
-                    </span>
-                    {activeShift && (
-                      <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-emerald-200 text-emerald-950">
-                        Shift Aktif
+            {/* Modal Body: Saldo Kas + Menu Grid dalam satu area scroll lega */}
+            <div className="p-2.5 sm:p-4 overflow-y-auto flex-1 min-h-0 space-y-2.5">
+              {/* Dedicated Status Card: Saldo Kas Laci Kasir & Kontrol Shift */}
+              <div className="p-2.5 sm:p-3 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border border-emerald-200/90 shadow-2xs flex items-center justify-between gap-2.5">
+                <div className="flex items-center space-x-2.5 min-w-0">
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-700 text-white flex items-center justify-center font-bold text-sm shadow-xs shrink-0">
+                    💵
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center space-x-1.5">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+                        Saldo Kas Laci Kasir
                       </span>
-                    )}
+                      {activeShift && (
+                        <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-emerald-200 text-emerald-950">
+                          Shift Aktif
+                        </span>
+                      )}
+                    </div>
+                    <div className="font-mono font-black text-sm sm:text-base text-emerald-950 tabular-nums truncate">
+                      {activeShift ? formatRupiah(activeShift.saldo_akhir_sistem) : 'Shift Belum Dibuka (Rp 0)'}
+                    </div>
                   </div>
-                  <div className="font-mono font-black text-sm sm:text-base text-emerald-950 tabular-nums truncate">
-                    {activeShift ? formatRupiah(activeShift.saldo_akhir_sistem) : 'Shift Belum Dibuka (Rp 0)'}
-                  </div>
+                </div>
+
+                <div className="shrink-0">
+                  {!activeShift ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        onOpenShiftClick();
+                      }}
+                      className="px-3 py-1.5 rounded-xl text-xs font-black bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs transition-all btn-tactile flex items-center space-x-1"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Buka Shift</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        onCloseShiftClick();
+                      }}
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 shadow-2xs transition-colors flex items-center space-x-1"
+                    >
+                      <span>Tutup Shift</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
-              <div className="shrink-0">
-                {!activeShift ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMenuOpen(false);
-                      onOpenShiftClick();
-                    }}
-                    className="px-3 py-1.5 rounded-xl text-xs font-black bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs transition-all btn-tactile flex items-center space-x-1"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    <span>Buka Shift</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMenuOpen(false);
-                      onCloseShiftClick();
-                    }}
-                    className="px-3 py-1.5 rounded-xl text-xs font-bold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 shadow-2xs transition-colors flex items-center space-x-1"
-                  >
-                    <span>Tutup Shift</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Modal Body: Kasgo Touch Grid Tiles (Ultra Compact in Landscape) */}
-            <div className="p-3 sm:p-4 overflow-y-auto flex-1 space-y-2 sm:space-y-2.5">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-2.5">
 
                 {/* Tile 0: Tagihan Meja Belum Dibayar (Bayar Nanti) */}
@@ -841,8 +841,8 @@ export default function PosHeader({
               </div>
             </div>
 
-            {/* Modal Footer: Clean & Spacious (Bebas dari tulisan nyelempit / terpotong) */}
-            <div className="px-4 py-2.5 sm:px-5 sm:py-3 bg-slate-50 border-t border-slate-200 flex flex-row items-center justify-between gap-2 shrink-0">
+            {/* Modal Footer: Clean & Spacious */}
+            <div className="px-3.5 py-2 sm:px-5 sm:py-2.5 bg-slate-50 border-t border-slate-200 flex flex-row items-center justify-between gap-2 shrink-0">
               <div className="flex items-center space-x-2 text-xs text-slate-500 min-w-0">
                 <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
                 <span className="font-bold text-slate-700 truncate">
