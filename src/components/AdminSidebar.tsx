@@ -21,7 +21,6 @@ import {
 
 export type AdminTabId =
   | 'ringkasan'
-  | 'mutasi'
   | 'absensi'
   | 'gaji'
   | 'approval'
@@ -64,12 +63,6 @@ export default function AdminSidebar({
       icon: Coins,
     },
     {
-      id: 'mutasi',
-      label: 'Buku Mutasi Penjualan',
-      sub: 'Struk kasir, omzet & filter tanggal',
-      icon: Receipt,
-    },
-    {
       id: 'absensi',
       label: 'Monitoring Presensi Cabang',
       sub: 'Presensi kasir & ACC kehadiran',
@@ -85,7 +78,7 @@ export default function AdminSidebar({
     {
       id: 'approval',
       label: 'Pusat Persetujuan',
-      sub: 'ACC belanja, kasbon & presensi',
+      sub: 'ACC belanja toko & presensi',
       icon: Clock,
       badge: pendingCount > 0 ? pendingCount : null,
     },
@@ -100,7 +93,7 @@ export default function AdminSidebar({
     {
       id: 'payroll',
       label: 'Rekap Gaji & Pekerja',
-      sub: 'Gaji mingguan, tambah staf, kasbon & ploting',
+      sub: 'Gaji mingguan, tambah staf & ploting',
       icon: FileText,
     },
     {

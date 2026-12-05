@@ -346,20 +346,13 @@ export default function PosPage() {
     loadData();
   }, [loadData]);
 
-  // Realtime terisolasi per cabang + polling cadangan hemat kuota (3 menit, non-menu)
+  // Sinkronisasi hemat kuota (non-realtime): pakai event lokal perangkat + flush otomatis saat online/Tutup Shift
   useEffect(() => {
     const scheduleSalesSync = () => {
       if (posSyncTimerRef.current) clearTimeout(posSyncTimerRef.current);
       posSyncTimerRef.current = setTimeout(() => {
         syncPosSalesOnly();
-      }, 1200);
-    };
-
-    const scheduleMenuSync = () => {
-      if (posMenuTimerRef.current) clearTimeout(posMenuTimerRef.current);
-      posMenuTimerRef.current = setTimeout(() => {
-        syncMenuOnly();
-      }, 1500);
+      }, 800);
     };
 
     const handleStorageUpdate = () => scheduleSalesSync();
@@ -367,41 +360,12 @@ export default function PosPage() {
     window.addEventListener('pak_agan_open_bills_updated', handleStorageUpdate);
     window.addEventListener('storage', handleStorageUpdate);
 
-    const activeBranchUuid = currentCabang?.id ? getBranchUuid(currentCabang.id) || currentCabang.id : null;
-    let posChannel: any = null;
-    if (isSupabaseConfigured && supabase && activeBranchUuid) {
-      posChannel = supabase
-        .channel(`pos_live_${activeBranchUuid}`)
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'pengeluaran_kasbon', filter: `cabang_id=eq.${activeBranchUuid}` },
-          scheduleSalesSync
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'shift', filter: `cabang_id=eq.${activeBranchUuid}` },
-          scheduleSalesSync
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'transaksi', filter: `cabang_id=eq.${activeBranchUuid}` },
-          scheduleSalesSync
-        )
-        .on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table: 'cabang', filter: `id=eq.${activeBranchUuid}` },
-          () => syncPosState(false)
-        )
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'menu' }, scheduleMenuSync)
-        .subscribe();
-    }
-
-    // Auto-flush seluruh antrean offline saat kembali online (0 network call jika antrean kosong)
+    // Auto-flush antrean tutup shift / belanja saat kembali online (0 request saat transaksi biasa)
     const handleOnline = async () => {
       try {
         const res = await db.syncAllOfflineQueues();
         if (res.syncedCount > 0) {
-          console.log(`[POS] Tersinkronisasi ${res.syncedCount} antrean offline ke Cloud Supabase.`);
+          console.log(`[POS] Tersinkronisasi ${res.syncedCount} antrean tutup shift/belanja ke Cloud.`);
           scheduleSalesSync();
         }
       } catch (err) {
@@ -414,33 +378,15 @@ export default function PosPage() {
       handleOnline();
     }
 
-    // Interval sinkronisasi Cloudflare D1: setiap 60 detik saat layar aktif terlihat (hemat & akurat)
-    const syncInterval = setInterval(() => {
-      if (
-        typeof navigator !== 'undefined' &&
-        navigator.onLine &&
-        (typeof document === 'undefined' || document.visibilityState === 'visible')
-      ) {
-        handleOnline();
-        if (typeof document === 'undefined' || !document.querySelector('.fixed.inset-0.z-50')) {
-          syncPosSalesOnly();
-        }
-      }
-    }, 60000);
-
     return () => {
-      clearInterval(syncInterval);
       if (posSyncTimerRef.current) clearTimeout(posSyncTimerRef.current);
       if (posMenuTimerRef.current) clearTimeout(posMenuTimerRef.current);
       window.removeEventListener('pak_agan_db_updated', handleStorageUpdate);
       window.removeEventListener('pak_agan_open_bills_updated', handleStorageUpdate);
       window.removeEventListener('storage', handleStorageUpdate);
       window.removeEventListener('online', handleOnline);
-      if (posChannel && supabase) {
-        supabase.removeChannel(posChannel);
-      }
     };
-  }, [currentCabang?.id, syncPosSalesOnly, syncMenuOnly, syncPosState]);
+  }, [currentCabang?.id, syncPosSalesOnly]);
 
   // Lock Device to a specific Cabang
   const handleLockDevice = async (cabangId: string) => {

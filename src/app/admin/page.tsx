@@ -15,9 +15,7 @@ import CreateExpenseModal from '@/components/CreateExpenseModal';
 import CreateKaryawanModal from '@/components/CreateKaryawanModal';
 import DailyBranchReportModal from '@/components/DailyBranchReportModal';
 import PayoutSalaryModal from '@/components/PayoutSalaryModal';
-import GiveLoanModal from '@/components/GiveLoanModal';
 import ProfilTokoManager from '@/components/ProfilTokoManager';
-import MutasiPenjualanStatement from '@/components/MutasiPenjualanStatement';
 import FixedCostPaymentManager from '@/components/FixedCostPaymentManager';
 import BukuTabunganModal from '@/components/BukuTabunganModal';
 import ShiftMutasiModal, { getShiftAuditSummary } from '@/components/ShiftMutasiModal';
@@ -261,7 +259,7 @@ export default function AdminDashboardPage() {
   const [approvalDateFilter, setApprovalDateFilter] = useState<string>(getTodayDateString());
   const [approvalDateMode, setApprovalDateMode] = useState<'selected' | 'all'>('all');
   const [approvalStatusFilter, setApprovalStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
-  const [approvalJenisFilter, setApprovalJenisFilter] = useState<'all' | 'belanja' | 'kasbon'>('all');
+  const [approvalJenisFilter, setApprovalJenisFilter] = useState<'all' | 'belanja'>('all');
   const [approvalCabangFilter, setApprovalCabangFilter] = useState<string>('all');
   const [approvalSearch, setApprovalSearch] = useState<string>('');
   const [showApprovalReportModal, setShowApprovalReportModal] = useState<boolean>(false);
@@ -269,8 +267,6 @@ export default function AdminDashboardPage() {
   const [showCreateExpenseModal, setShowCreateExpenseModal] = useState<boolean>(false);
 
   const [showCreateKaryawanModal, setShowCreateKaryawanModal] = useState<boolean>(false);
-  const [selectedPayrollForLoan, setSelectedPayrollForLoan] = useState<Payroll | null>(null);
-  const [isAddingGeneralLoan, setIsAddingGeneralLoan] = useState<boolean>(false);
 
   const handleDeleteKaryawan = async (karyawanId: string, nama: string) => {
     const confirmDelete = confirm(`Apakah Anda yakin ingin menghapus akun karyawan "${nama}"?\n\nKaryawan akan dihapus secara permanen dari sistem rekap gaji dan daftar staf.`);
@@ -529,55 +525,20 @@ export default function AdminDashboardPage() {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = setTimeout(() => {
         refreshAllData();
-      }, 2500);
-    };
-
-    const scheduleSalesRefresh = () => {
-      if (salesTimerRef.current) clearTimeout(salesTimerRef.current);
-      salesTimerRef.current = setTimeout(() => {
-        refreshSalesAndShiftData('live_delta');
-      }, 2500);
+      }, 1500);
     };
 
     const handleUpdate = () => scheduleFullRefresh();
     window.addEventListener('pak_agan_db_updated', handleUpdate);
     window.addEventListener('storage', handleUpdate);
 
-    // 1. Supabase Realtime live sync channel (dipisah jalur ringan delta 3 hari vs jalur master)
-    let channel: any = null;
-    if (isSupabaseConfigured && supabase) {
-      channel = supabase
-        .channel('admin_live_feed')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'transaksi' }, scheduleSalesRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'pengeluaran_kasbon' }, scheduleSalesRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'shift' }, scheduleSalesRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'absensi' }, scheduleFullRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'menu' }, scheduleFullRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'tabungan_karyawan_log' }, scheduleFullRefresh)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'karyawan' }, scheduleFullRefresh)
-        .subscribe();
-    }
-
-    // 2. Polling sinkronisasi Cloudflare D1 (45 detik saat tab sedang dilihat aktif)
-    const pollInterval = setInterval(() => {
-      if (typeof document !== 'undefined') {
-        if (document.visibilityState !== 'visible') return;
-        if (document.querySelector('.fixed.inset-0.z-50')) return;
-      }
-      refreshSalesAndShiftData('live_delta');
-    }, 45000);
-
     return () => {
       window.removeEventListener('pak_agan_db_updated', handleUpdate);
       window.removeEventListener('storage', handleUpdate);
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       if (salesTimerRef.current) clearTimeout(salesTimerRef.current);
-      clearInterval(pollInterval);
-      if (channel && supabase) {
-        supabase.removeChannel(channel);
-      }
     };
-  }, [refreshAllData, refreshSalesAndShiftData]);
+  }, [refreshAllData]);
 
   // Filtered Transaksi
   const filteredTransaksi = useMemo(() => {
@@ -591,14 +552,22 @@ export default function AdminDashboardPage() {
     return expenseList.filter(e => isBranchMatch(e.cabang_id, selectedCabangId));
   }, [expenseList, selectedCabangId]);
 
-  // Aggregate Metrics
+  // Aggregate Metrics (gabungkan transaksi lokal jika ada + rekap tutup shift abadi di Cloudflare D1)
   const totalOmzetGlobal = useMemo(() => {
-    return filteredTransaksi.reduce((sum, t) => sum + (t.status === 'completed' ? t.total : 0), 0);
-  }, [filteredTransaksi]);
+    const trxSum = filteredTransaksi.reduce((sum, t) => sum + (t.status === 'completed' ? t.total : 0), 0);
+    const rekapSum = rekapHarianList
+      .filter(r => selectedCabangId === 'all' || isBranchMatch(r.cabang_id, selectedCabangId))
+      .reduce((sum, r) => sum + Number(r.omzet_kotor || 0), 0);
+    return Math.max(trxSum, rekapSum);
+  }, [filteredTransaksi, rekapHarianList, selectedCabangId]);
 
   const totalTransaksiCount = useMemo(() => {
-    return filteredTransaksi.filter(t => t.status === 'completed').length;
-  }, [filteredTransaksi]);
+    const trxCount = filteredTransaksi.filter(t => t.status === 'completed').length;
+    const rekapCount = rekapHarianList
+      .filter(r => selectedCabangId === 'all' || isBranchMatch(r.cabang_id, selectedCabangId))
+      .reduce((sum, r) => sum + Number(r.jumlah_nota || 0), 0);
+    return Math.max(trxCount, rekapCount);
+  }, [filteredTransaksi, rekapHarianList, selectedCabangId]);
 
   const pendingExpenses = useMemo(() => {
     return expenseList.filter(e => e.status === 'pending');
@@ -615,20 +584,29 @@ export default function AdminDashboardPage() {
     setApprovalSubTab(sub);
   };
 
-  const totalUnsettledKasbon = useMemo(() => {
+  // Total Pengeluaran / Belanja Toko disetujui pada tanggal terpilih (pengganti Kasbon Berjalan)
+  const totalBelanjaSelectedDate = useMemo(() => {
     return expenseList
-      .filter(e =>
-        e.jenis === 'kasbon' &&
-        e.status === 'approved' &&
-        !e.is_settled &&
-        (selectedCabangId === 'all' || isBranchMatch(e.cabang_id, selectedCabangId))
-      )
-      .reduce((sum, e) => sum + e.nominal, 0);
-  }, [expenseList, selectedCabangId]);
+      .filter(e => {
+        if (e.status !== 'approved') return false;
+        if (selectedCabangId !== 'all' && !isBranchMatch(e.cabang_id, selectedCabangId)) return false;
+        const bizDate = getBusinessDateForRecord({
+          timestamp: e.tanggal,
+          shiftId: e.shift_id,
+          cabangId: e.cabang_id,
+          shifts: shiftList,
+          isBranchEqual: isBranchMatch,
+        });
+        return bizDate === selectedBossSummaryDate;
+      })
+      .reduce((sum, e) => sum + Number(e.nominal || 0), 0);
+  }, [expenseList, selectedCabangId, shiftList, selectedBossSummaryDate]);
 
+  // Mode Non-Realtime: SS 3 hanya menampilkan shift yang sudah Tutup Buku (closed)
   const filteredShiftHistory = useMemo(() => {
     return shiftList
       .filter(s => {
+        if (s.status !== 'closed') return false;
         const matchBranch = selectedCabangId === 'all' || isBranchMatch(s.cabang_id, selectedCabangId);
         if (!matchBranch) return false;
         if (shiftHistoryDateMode === 'selected') {
@@ -657,7 +635,7 @@ export default function AdminDashboardPage() {
   const filteredApprovalExpenses = useMemo(() => {
     return expenseList.filter(exp => {
       if (approvalCabangFilter !== 'all' && !isBranchMatch(exp.cabang_id, approvalCabangFilter)) return false;
-      if (approvalJenisFilter !== 'all' && exp.jenis !== approvalJenisFilter) return false;
+      if (approvalJenisFilter === 'belanja' && exp.jenis !== 'belanja' && exp.jenis !== 'kasbon') return false;
       if (approvalStatusFilter !== 'all' && exp.status !== approvalStatusFilter) return false;
       if (approvalDateMode === 'selected') {
         const itemDate = getBusinessDateForRecord({
@@ -748,12 +726,8 @@ export default function AdminDashboardPage() {
       .filter(k => payrollBranchFilter === 'all' || isBranchMatch(k.cabang_id, payrollBranchFilter))
       .map(kar => {
         const branch = cabangList.find(c => isBranchMatch(c.id, kar.cabang_id));
-        const unsettled = expenseList.filter(e => {
-          if (e.karyawan_id !== kar.id || e.jenis !== 'kasbon' || e.status !== 'approved' || e.is_settled) return false;
-          const eDate = (e.tanggal || '').slice(0, 10);
-          return !endBound || eDate <= endBound;
-        });
-        const totalKasbon = unsettled.reduce((sum, e) => sum + e.nominal, 0);
+        const unsettled: PengeluaranKasbon[] = [];
+        const totalKasbon = 0;
 
         // Cari riwayat pencairan gaji terakhir staf ini (jika ada)
         const lastPaid = payrollList
@@ -831,8 +805,7 @@ export default function AdminDashboardPage() {
   const handleLockPayroll = async () => {
     const confirmLock = confirm(
       `Apakah Anda yakin ingin MENGUNCI GAJI periode (${payrollDateLabel})?\n\n` +
-      `Seluruh kasbon yang disetujui hingga akhir periode ini akan otomatis ditandai LUNAS (is_settled: true), ` +
-      `dan slip gaji resmi akan diterbitkan.`
+      `Slip gaji resmi untuk periode ini akan diterbitkan.`
     );
     if (!confirmLock) return;
 
@@ -979,19 +952,36 @@ export default function AdminDashboardPage() {
         });
       });
 
-      // Fallback Rekap Harian Abadi (jika struk > 90 hari sudah diarsipkan agar Omzet & HPP tidak pernah jadi Rp 0)
+      // Ringkasan Harian Tutup Shift (terisi otomatis begitu cabang menekan Tutup Shift, tanpa tarik ratusan struk real-time)
       const archivedRec = rekapHarianList.find(
         r => r.tanggal === targetDate && isBranchMatch(r.cabang_id, cabang.id)
       );
       if (branchTrx.length === 0 && archivedRec) {
         omzetKotor = archivedRec.omzet_kotor || 0;
         totalHppBahan = archivedRec.total_hpp || 0;
+      } else if (branchTrx.length === 0 && !archivedRec) {
+        const closedForBranchDate = shiftList.filter(
+          s => s.status === 'closed' && isBranchMatch(s.cabang_id, cabang.id) && getShiftOperationalDate(s) === targetDate
+        );
+        if (closedForBranchDate.length > 0) {
+          omzetKotor = closedForBranchDate.reduce(
+            (sum, s) =>
+              sum +
+              Number(s.total_tunai_masuk || 0) +
+              Number(s.total_qris_masuk || 0) +
+              Number(s.total_transfer_masuk || 0) +
+              Number(s.total_shopeefood_masuk || 0) +
+              Number(s.total_gofood_masuk || 0) +
+              Number(s.total_grabfood_masuk || 0),
+            0
+          );
+        }
       }
 
-      // 4. Belanja Operasional Toko Laci Approved (mengikuti tanggal BUKA kasir shift, walau tutup jam 1-2 malam atau telat di-ACC)
+      // 4. Belanja / Pengeluaran Operasional Toko Laci Approved (mengikuti tanggal BUKA kasir shift)
       const branchBelanja = expenseList.filter(e => 
         isBranchMatch(e.cabang_id, cabang.id) && 
-        e.jenis === 'belanja' && 
+        (e.jenis === 'belanja' || e.jenis === 'kasbon') && 
         e.status === 'approved' &&
         (e.metode_pencairan === 'laci' || !e.metode_pencairan) &&
         getBusinessDateForRecord({
@@ -1254,6 +1244,22 @@ export default function AdminDashboardPage() {
           grabfoodTotal += Number(r.grabfood_masuk || 0);
           totalCount += Number(r.jumlah_nota || 0);
         });
+      } else {
+        const closedShiftsForDate = shiftList.filter(
+          s =>
+            s.status === 'closed' &&
+            getShiftOperationalDate(s) === targetDate &&
+            (selectedCabangId === 'all' || isBranchMatch(s.cabang_id, selectedCabangId))
+        );
+        closedShiftsForDate.forEach(s => {
+          tunaiTotal += Number(s.total_tunai_masuk || 0);
+          qrisTotal += Number(s.total_qris_masuk || 0);
+          transferTotal += Number(s.total_transfer_masuk || 0);
+          shopeeTotal += Number(s.total_shopeefood_masuk || 0);
+          gofoodTotal += Number(s.total_gofood_masuk || 0);
+          grabfoodTotal += Number(s.total_grabfood_masuk || 0);
+          totalCount += Number(s.total_transaksi_shift || 0);
+        });
       }
     }
 
@@ -1322,8 +1328,7 @@ export default function AdminDashboardPage() {
                 SERABI BAWEL PUSAT
               </span>
               <span className="text-[10px] text-emerald-700 font-bold truncate block">
-                {activeTab === 'mutasi' ? 'Buku Mutasi Penjualan' :
-                 activeTab === 'absensi' ? 'Monitoring Presensi Cabang' :
+                {activeTab === 'absensi' ? 'Monitoring Presensi Cabang' :
                  activeTab === 'gaji' ? 'Belanja dan Kas Kecil' :
                  activeTab === 'approval' ? 'Pusat Persetujuan' :
                  activeTab === 'payroll' ? 'Menu Setting • Rekap Gaji & Pekerja' :
@@ -1545,20 +1550,20 @@ export default function AdminDashboardPage() {
                   {totalPendingApprovals} Pengajuan
                 </div>
                 <span className="text-[10px] text-slate-500 font-semibold mt-0.5 block">
-                  {pendingAbsensi.length} Presensi • {pendingExpenses.length} Belanja/Kasbon →
+                  {pendingAbsensi.length} Presensi • {pendingExpenses.length} Belanja/Pengeluaran →
                 </span>
               </div>
 
               <div className="p-4 sm:p-5 rounded-2xl bg-white border-t-[4px] border-blue-600 border-x border-b border-slate-200/80 shadow-soft-sm">
-                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Kasbon Berjalan</span>
+                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Pengeluaran / Belanja</span>
                 <div className="text-xl sm:text-2xl font-mono font-extrabold text-blue-800 tabular-nums tracking-tight mt-1.5">
-                  {formatRupiah(totalUnsettledKasbon)}
+                  {formatRupiah(totalBelanjaSelectedDate)}
                 </div>
-                <span className="text-[10px] text-slate-400 font-medium mt-0.5 block">Dipotong saat kunci gaji mingguan</span>
+                <span className="text-[10px] text-slate-400 font-medium mt-0.5 block">Belanja disetujui tanggal {formatTanggalId(selectedBossSummaryDate)}</span>
               </div>
             </div>
 
-            {/* BAGIAN 2 (SS 2 - TEPAT DI BAWAH 4 KARTU): LAPORAN POSISI UANG KASIR & OJOL REALTIME */}
+            {/* BAGIAN 2 (SS 2 - TEPAT DI BAWAH 4 KARTU): LAPORAN POSISI UANG KASIR & OJOL (TERISI SAAT TUTUP SHIFT) */}
             <div className="bg-white rounded-3xl p-5 sm:p-6 border-t-[5px] border-emerald-600 border-x border-b border-slate-200/90 shadow-soft-sm space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div className="flex items-center space-x-2.5">
@@ -1568,11 +1573,11 @@ export default function AdminDashboardPage() {
                   <div>
                     <h3 className="text-base font-extrabold text-slate-900">
                       {selectedBossSummaryDate === getTodayDateString()
-                        ? 'Posisi Saldo Realtime: Uang Hari Ini Ada di Mana Saja?'
+                        ? 'Posisi Saldo Kasir (Rekap Tutup Shift): Uang Hari Ini Ada di Mana Saja?'
                         : `Posisi Saldo Tanggal ${formatTanggalId(selectedBossSummaryDate)}: Arus Uang per Channel`}
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Laporan uang masuk kasir tanggal <strong>{formatTanggalId(selectedBossSummaryDate)}</strong>: uang fisik di laci vs QRIS/transfer pusat vs dompet ShopeeFood, GoFood &amp; GrabFood.
+                      Laporan uang masuk kasir tanggal <strong>{formatTanggalId(selectedBossSummaryDate)}</strong> setelah cabang menekan Tutup Shift: uang fisik di laci vs QRIS/transfer pusat vs dompet ShopeeFood, GoFood &amp; GrabFood.
                     </p>
                   </div>
                 </div>
@@ -1956,7 +1961,7 @@ export default function AdminDashboardPage() {
                       Riwayat Harian Tutup Buku &amp; Laci Kasir
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Audit serah terima laci kasir real-time per tanggal &amp; cabang — klik ikon mata (Mutasi) untuk rincian tunai, non-tunai, pending ACC, kerugian &amp; tagihan belum bayar.
+                      Audit serah terima laci kasir saat Tutup Shift per tanggal &amp; cabang — klik ikon mata (Mutasi) untuk rincian tunai, non-tunai, pending ACC, kerugian &amp; tagihan belum bayar.
                     </p>
                   </div>
                 </div>
@@ -2046,7 +2051,7 @@ export default function AdminDashboardPage() {
                       <tr>
                         <th className="py-3.5 px-4 whitespace-nowrap">Tanggal &amp; Jam</th>
                         <th className="py-3.5 px-4 whitespace-nowrap">Cabang &amp; Kasir</th>
-                        <th className="py-3.5 px-4 text-right whitespace-nowrap">Omzet Real-Time</th>
+                        <th className="py-3.5 px-4 text-right whitespace-nowrap">Omzet Tutup Shift</th>
                         <th className="py-3.5 px-4 text-right whitespace-nowrap">Laci &amp; Selisih</th>
                         <th className="py-3.5 px-4 min-w-[260px]">Keterangan &amp; Alert Risiko</th>
                         <th className="py-3.5 px-4 text-center whitespace-nowrap">Mutasi</th>
@@ -2131,14 +2136,9 @@ export default function AdminDashboardPage() {
                               <div className="text-[11px] text-slate-600">
                                 Modal: <strong className="text-slate-900">{formatRupiah(shift.modal_awal || 0)}</strong>
                               </div>
-                              {audit.belanjaLaciApproved > 0 && (
+                              {(audit.belanjaLaciApproved + audit.kasbonLaciApproved) > 0 && (
                                 <div className="text-[10px] text-rose-700">
-                                  Belanja ACC: -{formatRupiah(audit.belanjaLaciApproved)}
-                                </div>
-                              )}
-                              {audit.kasbonLaciApproved > 0 && (
-                                <div className="text-[10px] text-purple-700">
-                                  Kasbon ACC: -{formatRupiah(audit.kasbonLaciApproved)}
+                                  Belanja ACC: -{formatRupiah(audit.belanjaLaciApproved + audit.kasbonLaciApproved)}
                                 </div>
                               )}
                               <div className="mt-1 pt-1 border-t border-slate-100 text-[11px] text-slate-600">
@@ -2258,36 +2258,6 @@ export default function AdminDashboardPage() {
               )}
             </div>
 
-            {/* Quick-Access Banner: Menu 2 Buku Mutasi Transaksi */}
-            <div className="bg-gradient-to-r from-emerald-950 via-emerald-900 to-slate-950 p-5 rounded-3xl text-white flex flex-col sm:flex-row items-center justify-between gap-4 border border-emerald-500/30 shadow-lg">
-              <div className="flex items-center space-x-3.5">
-                <div className="w-12 h-12 rounded-2xl bg-emerald-800/80 border border-emerald-400/40 flex items-center justify-center text-amber-300 shadow-md shrink-0">
-                  <Receipt className="w-6 h-6" />
-                </div>
-                <div>
-                  <div className="flex items-center space-x-2">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                    <span className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-300 bg-emerald-900/60 border border-emerald-500/40 px-2 py-0.5 rounded-full">
-                      Menu 2 • Buku Mutasi Transaksi
-                    </span>
-                  </div>
-                  <h4 className="font-extrabold text-sm sm:text-base text-white mt-1">
-                    Rincian Struk Kasir &amp; Mutasi Jam-jaman Outlet
-                  </h4>
-                  <p className="text-xs text-emerald-200/80 mt-0.5">
-                    Cek log struk per cabang/per jam, filter Hari/Bulan/Tahun, AOV, dan export CSV dari menu 2. Buku Mutasi Transaksi.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('mutasi')}
-                className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs shadow-md transition-all flex items-center space-x-1.5 shrink-0 btn-tactile cursor-pointer"
-              >
-                <span>Buka Buku Mutasi Lengkap →</span>
-              </button>
-            </div>
-
             {/* PANDUAN RUMUS (DILIPAT DI PALING BAWAH AGAR HALAMAN UTAMA BERSIH) */}
             <div className="bg-white rounded-3xl border border-slate-200/90 shadow-soft-sm overflow-hidden">
               <button
@@ -2369,20 +2339,7 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* TAB DEDIKASI: BUKU MUTASI PENJUALAN OUTLET */}
-        {activeTab === 'mutasi' && (
-          <div className="space-y-6">
-            <MutasiPenjualanStatement
-              transaksiList={transaksiList}
-              cabangList={cabangList}
-              shifts={shiftList}
-              selectedCabangId={selectedCabangId}
-              selectedDate={selectedBossSummaryDate}
-            />
-          </div>
-        )}
-
-        {/* PUSAT PERSETUJUAN: PILIHAN TAB ACC NOTA BELANJA / KASBON ATAU ACC PRESENSI */}
+        {/* PUSAT PERSETUJUAN: PILIHAN TAB ACC NOTA BELANJA / PENGELUARAN ATAU ACC PRESENSI */}
         {activeTab === 'approval' && (
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-soft-sm p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -2396,7 +2353,7 @@ export default function AdminDashboardPage() {
                 }`}
               >
                 <ShoppingBag className="w-4 h-4" />
-                <span>Tab 1: ACC Nota Belanja &amp; Kasbon</span>
+                <span>Tab 1: ACC Nota Belanja &amp; Pengeluaran</span>
                 {pendingExpenses.length > 0 && (
                   <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white font-extrabold text-[10px]">
                     {pendingExpenses.length}
@@ -2451,7 +2408,7 @@ export default function AdminDashboardPage() {
                     <h3 className="text-base font-extrabold text-slate-900">
                       {activeTab === 'gaji'
                         ? 'Buku Belanja Kebutuhan & Kas Kecil 10 Cabang'
-                        : 'ACC Nota Belanja Operasional & Kasbon Staf'}
+                        : 'ACC Nota Belanja Operasional & Pengeluaran Toko'}
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
                       Persetujuan pencairan dana kasir via Kas Laci atau Transfer Bank. Begitu di-ACC, nominal otomatis memotong saldo kas laci &amp; laporan laba harian.
@@ -2495,28 +2452,28 @@ export default function AdminDashboardPage() {
                 <div className="text-xl font-mono font-extrabold text-emerald-800 mt-1 tabular-nums">
                   {formatRupiah(
                     expenseList
-                      .filter(e => e.jenis === 'belanja' && e.status === 'approved' && (approvalCabangFilter === 'all' || isBranchMatch(e.cabang_id, approvalCabangFilter)))
+                      .filter(e => e.status === 'approved' && (approvalCabangFilter === 'all' || isBranchMatch(e.cabang_id, approvalCabangFilter)))
                       .reduce((sum, e) => sum + e.nominal, 0)
                   )}
                 </div>
                 <span className="text-[10px] text-slate-400 mt-1 block">
-                  Bahan baku, gas LPG, es batu &amp; kemasan
+                  Bahan baku, gas LPG, es batu &amp; operasional
                 </span>
               </div>
 
               <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-soft-sm">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                  Total Kasbon Staf (Disetujui)
+                  Belanja Transfer Bank Pusat
                 </span>
                 <div className="text-xl font-mono font-extrabold text-amber-700 mt-1 tabular-nums">
                   {formatRupiah(
                     expenseList
-                      .filter(e => e.jenis === 'kasbon' && e.status === 'approved' && (approvalCabangFilter === 'all' || isBranchMatch(e.cabang_id, approvalCabangFilter)))
+                      .filter(e => e.status === 'approved' && e.metode_pencairan === 'transfer' && (approvalCabangFilter === 'all' || isBranchMatch(e.cabang_id, approvalCabangFilter)))
                       .reduce((sum, e) => sum + e.nominal, 0)
                   )}
                 </div>
                 <span className="text-[10px] text-slate-400 mt-1 block">
-                  Akan dipotong saat payroll tutup buku
+                  Dibayar langsung via transfer pusat
                 </span>
               </div>
 
@@ -2646,9 +2603,8 @@ export default function AdminDashboardPage() {
                     onChange={(e) => setApprovalJenisFilter(e.target.value as any)}
                     className="bg-slate-50 border border-slate-200 font-bold text-slate-800 px-3 py-1.5 rounded-xl outline-none cursor-pointer"
                   >
-                    <option value="all">🏷️ Semua Jenis</option>
+                    <option value="all">🏷️ Semua Pengeluaran</option>
                     <option value="belanja">🛒 Belanja Toko</option>
-                    <option value="kasbon">💸 Kasbon Staf</option>
                   </select>
 
                   {/* Search Input */}
@@ -2737,7 +2693,7 @@ export default function AdminDashboardPage() {
                         <td colSpan={8} className="py-12 text-center text-slate-400">
                           <Calendar className="w-8 h-8 text-slate-300 mx-auto mb-2" />
                           <p className="font-bold text-slate-700 text-xs">
-                            Tidak ada data pengajuan belanja atau kasbon yang cocok dengan filter.
+                            Tidak ada data pengajuan belanja / pengeluaran yang cocok dengan filter.
                           </p>
                           <p className="text-[11px] text-slate-400 mt-1 max-w-sm mx-auto">
                             Ganti tanggal atau ubah pilihan status untuk melihat transaksi lainnya.
@@ -2784,12 +2740,8 @@ export default function AdminDashboardPage() {
                             )}
                           </td>
                           <td className="py-3 px-4 text-center">
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase border inline-block ${
-                              exp.jenis === 'belanja'
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                : 'bg-amber-50 text-amber-800 border-amber-200'
-                            }`}>
-                              {exp.jenis}
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase border inline-block bg-emerald-50 text-emerald-800 border-emerald-200">
+                              {exp.jenis === 'kasbon' ? 'pengeluaran' : exp.jenis}
                             </span>
                           </td>
                           <td className="py-3 px-4 text-slate-700 font-medium max-w-xs leading-snug">
@@ -3868,15 +3820,6 @@ export default function AdminDashboardPage() {
 
                   <button
                     type="button"
-                    onClick={() => setIsAddingGeneralLoan(true)}
-                    className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs shadow-sm shadow-rose-600/20 btn-tactile flex items-center space-x-1.5 transition-all cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>+ Catat Kasbon Staf</span>
-                  </button>
-
-                  <button
-                    type="button"
                     onClick={() => setShowPayrollReportModal(true)}
                     className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs shadow-md shadow-emerald-700/20 btn-tactile flex items-center space-x-1.5 transition-all"
                     title="Cetak Laporan Rekap Gaji ke PDF Sesuai Tanggal Terpilih"
@@ -4180,19 +4123,9 @@ export default function AdminDashboardPage() {
 
                           <button
                             type="button"
-                            onClick={() => setSelectedPayrollForLoan(draft)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-full text-xs font-extrabold transition shadow-2xs btn-tactile"
-                            title="Catat Kasbon Karyawan (Otomatis potong gaji)"
-                          >
-                            <Plus className="w-3 h-3" />
-                            <span>Kasbon</span>
-                          </button>
-
-                          <button
-                            type="button"
                             onClick={() => setSelectedPayrollSlip(draft)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-full text-xs font-bold transition shadow-xs btn-tactile"
-                            title="Buka Rincian Presensi, Kasbon & Slip Gaji"
+                            title="Buka Rincian Presensi &amp; Slip Gaji"
                           >
                             <span>🔍</span>
                             <span>Slip</span>
@@ -4520,24 +4453,6 @@ export default function AdminDashboardPage() {
           onClose={() => setShowCreateKaryawanModal(false)}
           onSuccess={async () => {
             setShowCreateKaryawanModal(false);
-            await refreshAllData();
-          }}
-        />
-      )}
-
-      {(selectedPayrollForLoan || isAddingGeneralLoan) && (
-        <GiveLoanModal
-          payroll={selectedPayrollForLoan}
-          karyawanList={karyawanList}
-          cabangList={cabangList}
-          defaultCabangId={payrollBranchFilter !== 'all' ? payrollBranchFilter : undefined}
-          onClose={() => {
-            setSelectedPayrollForLoan(null);
-            setIsAddingGeneralLoan(false);
-          }}
-          onSuccess={async () => {
-            setSelectedPayrollForLoan(null);
-            setIsAddingGeneralLoan(false);
             await refreshAllData();
           }}
         />
