@@ -149,11 +149,8 @@ export async function countPendingOps(): Promise<number> {
 }
 
 export async function countAllPendingSync(): Promise<number> {
-  const [trxCount, opsCount] = await Promise.all([
-    countPendingTransactions(),
-    countPendingOps(),
-  ]);
-  return trxCount + opsCount;
+  // Transaksi satuan tetap disimpan lokal di HP; hanya antrean tutup shift, belanja & presensi yang menunggu sinkronisasi cloud
+  return await countPendingOps();
 }
 
 export async function executeAutoSync(

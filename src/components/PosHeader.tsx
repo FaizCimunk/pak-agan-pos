@@ -327,49 +327,87 @@ export default function PosHeader({
           </div>
         </div>
 
-        {/* MOBILE SMARTPHONE BAR (< 640px Screen - Zero Overflow, 100% Fit) */}
-        <div className="sm:hidden px-3 py-2 space-y-2">
-          {/* Top Bar: Brand, Locked Branch, and Menu Toko */}
+        {/* MOBILE SMARTPHONE BAR (< 640px Screen - Rapi 2 Baris, Zero Tabrakan) */}
+        <div className="sm:hidden px-3 py-2 space-y-1.5">
+          {/* Baris 1: Brand + Kode Cabang + Status di Kiri, Menu Toko di Kanan */}
           <div className="flex items-center justify-between gap-2">
-            
-            {/* Brand + Branch */}
-            <div className="flex items-center space-x-2 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-800 to-emerald-950 border border-emerald-500/30 flex items-center justify-center text-white shadow-sm shrink-0">
-                <div className="flex items-center justify-center -space-x-1 text-xs">
+            <div className="flex items-center space-x-2 min-w-0 flex-1">
+              <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-800 to-emerald-950 border border-emerald-500/30 flex items-center justify-center text-white shadow-sm shrink-0">
+                <div className="flex items-center justify-center -space-x-1 text-[11px]">
                   <span>🥞</span>
                   <span>🍵</span>
                 </div>
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <span className="font-extrabold text-slate-900 text-xs block leading-tight truncate">
                   SERABI BAWEL
                 </span>
-                <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-                  <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded-md inline-block max-w-[130px] truncate">
+                <div className="flex items-center gap-1 mt-0.5 min-w-0">
+                  <span className="text-[9.5px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded-md truncate">
                     {currentCabang?.kode || 'CBG'} • {currentCabang?.nama?.split('-')[1]?.trim() || currentCabang?.nama || 'Cabang'}
                   </span>
                   <span
-                    className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded-md border ${
+                    className={`inline-flex items-center gap-0.5 text-[9.5px] font-extrabold px-1.5 py-0.2 rounded-md border shrink-0 ${
                       isOnline
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         : 'bg-rose-50 text-rose-700 border-rose-200 animate-pulse'
                     }`}
                   >
                     {isOnline ? <Wifi className="w-2.5 h-2.5" /> : <WifiOff className="w-2.5 h-2.5" />}
-                    <span>{isOnline ? 'Mode Online' : 'Mode Offline'}</span>
+                    <span>{isOnline ? 'Online' : 'Offline'}</span>
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Right: Sync Badge + Putar Layar + Tactile Menu Toko + Quick Logout */}
+            <div className="flex items-center space-x-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsMenuOpen(true)}
+                className="flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-700 to-emerald-800 text-white font-black text-xs shadow-md shadow-emerald-900/20 btn-tactile"
+              >
+                <Menu className="w-3.5 h-3.5" />
+                <span>Menu Toko</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Baris 2: Status Kasir / Laci + Tombol Miring, Segarkan, & Keluar */}
+          <div className="flex items-center gap-1.5">
+            {activeShift ? (
+              <button
+                type="button"
+                onClick={() => setIsMenuOpen(true)}
+                className="flex-1 min-w-0 flex items-center justify-between px-2.5 py-1.5 bg-emerald-50/90 border border-emerald-200/80 rounded-xl text-[11px] font-bold text-emerald-950"
+              >
+                <div className="flex items-center space-x-1.5 min-w-0 truncate">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-emerald-200 animate-pulse shrink-0" />
+                  <span className="truncate">{shortCashierName}</span>
+                </div>
+                <div className="flex items-center space-x-1 shrink-0 font-mono ml-1.5">
+                  <span className="text-[9.5px] text-emerald-700 font-sans font-medium">Laci:</span>
+                  <span className="font-black text-emerald-900">{formatRupiah(activeShift.saldo_akhir_sistem)}</span>
+                </div>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenShiftClick}
+                className="flex-1 min-w-0 flex items-center justify-between px-2.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-black rounded-xl shadow-xs"
+              >
+                <span className="truncate">+ Buka Shift &amp; Kas Awal</span>
+                <span className="font-mono bg-black/15 px-1.5 py-0.5 rounded-lg text-[10px] shrink-0 ml-1">Rp 0</span>
+              </button>
+            )}
+
             <div className="flex items-center space-x-1 shrink-0">
               {pendingSyncCount > 0 && (
                 <button
                   type="button"
                   onClick={checkAndSync}
                   disabled={isSyncing || !isOnline}
-                  className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-black"
+                  className="flex items-center gap-0.5 px-1.5 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-black"
+                  title="Sinkronkan antrean tutup shift/belanja ke server"
                 >
                   <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
                   <span>{pendingSyncCount}</span>
@@ -407,51 +445,14 @@ export default function PosHeader({
 
               <button
                 type="button"
-                onClick={() => setIsMenuOpen(true)}
-                className="flex items-center space-x-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-700 to-emerald-800 text-white font-black text-xs shadow-md shadow-emerald-900/20 btn-tactile"
-              >
-                <Menu className="w-3.5 h-3.5" />
-                <span>Menu Toko</span>
-              </button>
-
-              <button
-                type="button"
                 onClick={handleLogout}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-slate-200/70"
                 title="Keluar"
               >
                 <LogOut className="w-3.5 h-3.5" />
               </button>
             </div>
-
           </div>
-
-          {/* Bottom Bar: Cashier & Cash in Drawer Status Pill */}
-          {activeShift ? (
-            <button
-              type="button"
-              onClick={() => setIsMenuOpen(true)}
-              className="w-full flex items-center justify-between px-3 py-1.5 bg-emerald-50/90 border border-emerald-200/80 rounded-xl text-xs font-bold text-emerald-950"
-            >
-              <div className="flex items-center space-x-1.5 min-w-0 truncate">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-emerald-200 animate-pulse shrink-0" />
-                <span className="truncate">{shortCashierName}</span>
-              </div>
-              <div className="flex items-center space-x-1.5 shrink-0 font-mono">
-                <span className="text-[10px] text-emerald-700 font-sans font-medium">Kas Laci:</span>
-                <span className="font-black text-emerald-900">{formatRupiah(activeShift.saldo_akhir_sistem)}</span>
-              </div>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onOpenShiftClick}
-              className="w-full flex items-center justify-between px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-black rounded-xl shadow-xs"
-            >
-              <span>+ Buka Shift &amp; Isi Kas Awal</span>
-              <span className="font-mono bg-black/15 px-2 py-0.5 rounded-lg">Kas: Rp 0</span>
-            </button>
-          )}
 
         </div>
 
@@ -474,9 +475,14 @@ export default function PosHeader({
             ) : (
               <>
                 <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
-                <span>
-                  Mode Online — {pendingSyncCount} data offline menunggu sinkronisasi ke Cloud...
-                </span>
+                <button
+                  type="button"
+                  onClick={checkAndSync}
+                  disabled={isSyncing}
+                  className="underline font-extrabold cursor-pointer text-left"
+                >
+                  Mode Online — {pendingSyncCount} antrean tutup shift/belanja siap dikirim (Ketuk untuk kirim sekarang)
+                </button>
               </>
             )}
           </div>
