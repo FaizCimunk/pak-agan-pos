@@ -269,6 +269,22 @@ class BluetoothPrinterService {
           if (char.properties.write || char.properties.writeWithoutResponse) {
             this.characteristic = char;
             this.device = device;
+            if (typeof device.addEventListener === 'function') {
+              device.addEventListener('gattserverdisconnected', () => {
+                this.characteristic = null;
+                this.device = null;
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('pak_agan_printer_status', {
+                    detail: { connected: false, name: null },
+                  }));
+                }
+              }, { once: true });
+            }
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('pak_agan_printer_status', {
+                detail: { connected: true, name: device.name || 'Thermal Printer' },
+              }));
+            }
             return { success: true, name: device.name || 'Thermal Printer' };
           }
         }
@@ -284,7 +300,14 @@ class BluetoothPrinterService {
   private isPrintingBusy: boolean = false;
 
   isPrinterConnected(): boolean {
-    return Boolean(this.characteristic || this.isNativeApp());
+    if (this.isNativeApp()) return true;
+    if (!this.characteristic) return false;
+    if (this.device && this.device.gatt && !this.device.gatt.connected) {
+      this.characteristic = null;
+      this.device = null;
+      return false;
+    }
+    return true;
   }
 
   async printRaw(bytes: Uint8Array): Promise<boolean> {
@@ -333,6 +356,15 @@ class BluetoothPrinterService {
         return true;
       } catch (e) {
         console.error('Error writing bytes to printer:', e);
+        if (this.device && this.device.gatt && !this.device.gatt.connected) {
+          this.characteristic = null;
+          this.device = null;
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('pak_agan_printer_status', {
+              detail: { connected: false, name: null },
+            }));
+          }
+        }
         return false;
       }
     } finally {
@@ -388,9 +420,9 @@ class BluetoothPrinterService {
     // Items
     for (const item of transaksi.items) {
       builder.bold(true);
-      const itemTitle = item.varian_nama 
-        ? `${item.nama_menu} (${item.varian_nama})`
-        : (item.temperature === 'dingin' ? `${item.nama_menu} (ES)` : item.nama_menu);
+      const tempTag = item.temperature === 'dingin' ? ' (ES)' : item.temperature === 'panas' ? ' (PANAS)' : '';
+      const varTag = item.varian_nama ? ` (${item.varian_nama})` : '';
+      const itemTitle = `${item.nama_menu}${varTag}${tempTag}`;
       builder.text(itemTitle);
       builder.newLine();
       builder.bold(false);

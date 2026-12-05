@@ -10,32 +10,39 @@ import KitchenTicketModal from './KitchenTicketModal';
 interface ReceiptModalProps {
   transaksi: Transaksi;
   cabang: Cabang;
+  autoPrinted?: boolean;
   onClose: () => void;
 }
 
 export default function ReceiptModal({
   transaksi,
   cabang,
+  autoPrinted = false,
   onClose,
 }: ReceiptModalProps) {
-  const [printed, setPrinted] = useState(true);
-  const [isBluetoothReady, setIsBluetoothReady] = useState(true);
+  const [printed, setPrinted] = useState<boolean>(autoPrinted);
+  const [isBluetoothReady, setIsBluetoothReady] = useState<boolean>(() => printerService.isPrinterConnected());
   const [showReceiptDetail, setShowReceiptDetail] = useState(false);
   const [showWaInput, setShowWaInput] = useState(false);
   const [waPhone, setWaPhone] = useState('');
   const [showKitchenModal, setShowKitchenModal] = useState(false);
 
+  useEffect(() => {
+    setIsBluetoothReady(printerService.isPrinterConnected());
+    setPrinted(autoPrinted);
+  }, [autoPrinted, transaksi.id]);
+
   // Keyboard shortcut: Tekan Enter untuk lanjut ke pesanan berikutnya
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && !showWaInput) {
+      if (e.key === 'Enter' && !showWaInput && !showKitchenModal) {
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, showWaInput]);
+  }, [onClose, showWaInput, showKitchenModal]);
 
   const handlePrintManual = async () => {
     try {
@@ -206,11 +213,13 @@ export default function ReceiptModal({
               <div className="flex items-center space-x-2 text-slate-700">
                 <Printer className={`w-4 h-4 ${isBluetoothReady ? 'text-emerald-600' : 'text-slate-400'} shrink-0`} />
                 <span className="font-bold text-[11px]">
-                  {isBluetoothReady 
-                    ? '✓ Tercetak ke printer thermal 58mm' 
-                    : printed 
-                    ? 'Struk thermal 58mm siap' 
-                    : 'Format Struk: Kertas Thermal 58mm'}
+                  {printed && isBluetoothReady
+                    ? '✓ Tercetak ke printer thermal 58mm'
+                    : printed
+                      ? '✓ Dialog cetak 58mm dibuka'
+                      : isBluetoothReady
+                        ? 'Printer siap — tekan Cetak 58mm'
+                        : 'Printer Bluetooth belum tersambung'}
                 </span>
               </div>
               <div className="flex items-center space-x-1.5 shrink-0">
@@ -323,9 +332,12 @@ export default function ReceiptModal({
                       );
                     })()}
                     <div className="border-t border-dashed border-slate-300 my-1" />
-                    {transaksi.items.map((it, idx) => (
+                    {transaksi.items.map((it, idx) => {
+                      const tempTag = it.temperature === 'dingin' ? ' (ES)' : it.temperature === 'panas' ? ' (PANAS)' : '';
+                      const varTag = it.varian_nama ? ` (${it.varian_nama})` : '';
+                      return (
                       <div key={idx} className="space-y-0.5">
-                        <div className="font-bold">{it.nama_menu}</div>
+                        <div className="font-bold">{it.nama_menu}{varTag}{tempTag}</div>
                         {it.catatan && (
                           <div className="text-[10px] font-black text-amber-950 bg-amber-100/80 px-1.5 py-0.5 rounded border border-amber-300 inline-block font-mono">
                             * CATATAN: {it.catatan.toUpperCase()}
@@ -336,7 +348,8 @@ export default function ReceiptModal({
                           <span className="font-mono text-slate-900">{formatRupiah(it.subtotal).replace('Rp\u00a0', '')}</span>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                     <div className="border-t border-dashed border-slate-300 my-1" />
                     <div className="flex justify-between font-bold">
                       <span>TOTAL TAGIHAN:</span>
@@ -422,17 +435,58 @@ export default function ReceiptModal({
           <span>Kasir: {transaksi.karyawan_nama || 'Kasir'}</span>
           <span>Pelanggan: {transaksi.nama_pelanggan}</span>
         </div>
+        {(() => {
+          const penandaStr = (transaksi as any).penanda || (transaksi as any).meja;
+          const isBungkus = (penandaStr || transaksi.nama_pelanggan || '').toLowerCase().includes('bungkus') ||
+                            (penandaStr || transaksi.nama_pelanggan || '').toLowerCase().includes('take away') ||
+                            (penandaStr || transaksi.nama_pelanggan || '').toLowerCase().includes('bawa');
+          return (
+            <>
+              <div className="flex justify-between font-bold text-[10px]">
+                <span>Layanan:</span>
+                <span>{isBungkus ? 'BUNGKUS (TAKE AWAY)' : 'MAKAN DI SINI'}</span>
+              </div>
+              {penandaStr && (
+                <div className="flex justify-between text-[10px]">
+                  <span>Penanda:</span>
+                  <span className="font-bold">{penandaStr}</span>
+                </div>
+              )}
+            </>
+          );
+        })()}
         <div className="border-t border-dashed border-black my-1" />
-        {transaksi.items.map((it, idx) => (
-          <div key={idx} className="my-0.5">
-            <div className="font-bold text-[10px]">{it.nama_menu}</div>
-            <div className="flex justify-between pl-2 text-[10px]">
-              <span>{it.qty}x @{formatRupiah(it.harga).replace('Rp\u00a0', '')}</span>
-              <span className="font-mono">{formatRupiah(it.subtotal).replace('Rp\u00a0', '')}</span>
+        {transaksi.items.map((it, idx) => {
+          const tempTag = it.temperature === 'dingin' ? ' (ES)' : it.temperature === 'panas' ? ' (PANAS)' : '';
+          const varTag = it.varian_nama ? ` (${it.varian_nama})` : '';
+          return (
+            <div key={idx} className="my-0.5">
+              <div className="font-bold text-[10px]">{it.nama_menu}{varTag}{tempTag}</div>
+              {it.catatan && (
+                <div className="text-[9px] font-bold">
+                  * CATATAN: {it.catatan.toUpperCase()}
+                </div>
+              )}
+              <div className="flex justify-between pl-2 text-[10px]">
+                <span>{it.qty}x @{formatRupiah(it.harga).replace('Rp\u00a0', '')}</span>
+                <span className="font-mono">{formatRupiah(it.subtotal).replace('Rp\u00a0', '')}</span>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         <div className="border-t border-dashed border-black my-1" />
+        {transaksi.diskon > 0 && (
+          <>
+            <div className="flex justify-between text-[10px]">
+              <span>Subtotal:</span>
+              <span>{formatRupiah(transaksi.subtotal)}</span>
+            </div>
+            <div className="flex justify-between text-[10px]">
+              <span>Diskon:</span>
+              <span>-{formatRupiah(transaksi.diskon)}</span>
+            </div>
+          </>
+        )}
         <div className="flex justify-between font-bold text-[11px]">
           <span>TOTAL:</span>
           <span>{formatRupiah(transaksi.total)}</span>

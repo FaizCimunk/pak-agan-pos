@@ -71,6 +71,7 @@ export default function PosPage() {
   const [transaksiList, setTransaksiList] = useState<Transaksi[]>([]);
   const [expenseList, setExpenseList] = useState<PengeluaranKasbon[]>([]);
   const [lastTransaksi, setLastTransaksi] = useState<Transaksi | null>(null);
+  const [lastAutoPrinted, setLastAutoPrinted] = useState<boolean>(false);
   const [kitchenTicketTrx, setKitchenTicketTrx] = useState<Transaksi | null>(null);
   const [orientationMode, setOrientationMode] = useState<'portrait' | 'landscape'>('portrait');
   const [orientationFeedback, setOrientationFeedback] = useState<string | null>(null);
@@ -842,11 +843,13 @@ export default function PosPage() {
       setActiveShift(refreshed);
     }
 
+    let didAutoPrint = false;
     if (autoPrint) {
       const bytes = printerService.buildReceiptCommands(savedTrx, currentCabang);
-      await printerService.printRaw(bytes);
+      didAutoPrint = await printerService.printRaw(bytes);
     }
 
+    setLastAutoPrinted(didAutoPrint);
     setLastTransaksi(savedTrx);
     setIsPaymentOpen(false);
     setIsReceiptOpen(true);
@@ -1148,7 +1151,11 @@ export default function PosPage() {
         <ReceiptModal
           transaksi={lastTransaksi}
           cabang={currentCabang}
-          onClose={() => setIsReceiptOpen(false)}
+          autoPrinted={lastAutoPrinted}
+          onClose={() => {
+            setIsReceiptOpen(false);
+            setLastAutoPrinted(false);
+          }}
         />
       )}
 

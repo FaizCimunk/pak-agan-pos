@@ -77,6 +77,7 @@ export default function PosHeader({
 
     setIsOnline(navigator.onLine);
     setStandaloneOffline(isStandaloneOfflineMode());
+    setPrinterConnected(printerService.isPrinterConnected());
 
     const handleOnline = async () => {
       setIsOnline(true);
@@ -86,11 +87,22 @@ export default function PosHeader({
     };
     const handleOffline = () => setIsOnline(false);
     const handleDbUpdated = () => setStandaloneOffline(isStandaloneOfflineMode());
+    const handlePrinterStatus = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ connected?: boolean; name?: string | null }>).detail;
+      const nextConnected = typeof detail?.connected === 'boolean' ? detail.connected : printerService.isPrinterConnected();
+      setPrinterConnected(nextConnected);
+      if (!nextConnected) {
+        setPrinterName(null);
+      } else if (detail?.name) {
+        setPrinterName(detail.name);
+      }
+    };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('pak_agan_offline_queue_updated', checkPending);
     window.addEventListener('pak_agan_db_updated', handleDbUpdated);
+    window.addEventListener('pak_agan_printer_status', handlePrinterStatus);
 
     checkPending();
     const interval = setInterval(checkPending, 5000);
@@ -100,6 +112,7 @@ export default function PosHeader({
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('pak_agan_offline_queue_updated', checkPending);
       window.removeEventListener('pak_agan_db_updated', handleDbUpdated);
+      window.removeEventListener('pak_agan_printer_status', handlePrinterStatus);
       clearInterval(interval);
     };
   }, []);
