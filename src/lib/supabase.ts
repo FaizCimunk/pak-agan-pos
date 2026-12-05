@@ -211,15 +211,19 @@ class D1QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
 
       if (!res.ok) {
         let errJson: any = null;
+        let errText = '';
         try {
-          errJson = await res.json();
+          errText = await res.text();
+          if (errText && errText.trim()) {
+            errJson = JSON.parse(errText);
+          }
         } catch {}
         return {
           data: null,
           count,
           error: {
             code: errJson?.code || String(res.status),
-            message: errJson?.message || `HTTP ${res.status}`,
+            message: errJson?.message || (errText.trim().slice(0, 120) || `HTTP ${res.status}`),
           },
         };
       }
@@ -228,7 +232,11 @@ class D1QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
         return { data: null, error: null, count };
       }
 
-      const json = await res.json();
+      const rawText = await res.text();
+      if (!rawText || !rawText.trim()) {
+        return { data: null, error: null, count };
+      }
+      const json = JSON.parse(rawText);
       if (this.singleMode !== 'none') {
         const arr = Array.isArray(json) ? json : json ? [json] : [];
         if (this.singleMode === 'single' && arr.length === 0) {
