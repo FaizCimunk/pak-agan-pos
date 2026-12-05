@@ -414,7 +414,7 @@ export default function PosPage() {
       handleOnline();
     }
 
-    // Interval cadangan hemat kuota: setiap 3 menit & hanya saat layar aktif terlihat
+    // Interval sinkronisasi Cloudflare D1: setiap 60 detik saat layar aktif terlihat (hemat & akurat)
     const syncInterval = setInterval(() => {
       if (
         typeof navigator !== 'undefined' &&
@@ -426,7 +426,7 @@ export default function PosPage() {
           syncPosSalesOnly();
         }
       }
-    }, 180000);
+    }, 60000);
 
     return () => {
       clearInterval(syncInterval);

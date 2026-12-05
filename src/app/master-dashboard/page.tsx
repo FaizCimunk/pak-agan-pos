@@ -278,6 +278,40 @@ export default function MasterDashboardPage() {
     }
   };
 
+  const handleDirectRestoreFromBrowserCache = async () => {
+    const snap = db.exportLocalBrowserSnapshot();
+    const totalItems =
+      snap.counts.cabang + snap.counts.menu + snap.counts.karyawan + snap.counts.payroll + snap.counts.absensi;
+    if (totalItems === 0) {
+      setArchiveNotice('Tidak ada cache data lokal yang tersimpan di browser ini.');
+      return;
+    }
+
+    const ok = window.confirm(
+      `PULIHKAN LANGSUNG DARI MEMORI BROWSER INI KE CLOUDFLARE D1?\n\n` +
+      `Isi cache ditemukan: ${snap.counts.menu} Menu, ${snap.counts.cabang} Cabang, ${snap.counts.karyawan} Staf, ${snap.counts.payroll} Gaji, ${snap.counts.absensi} Absensi.\n\nLanjutkan unggah ke server?`
+    );
+    if (!ok) return;
+
+    setArchivingAction(true);
+    setArchiveNotice(null);
+    try {
+      const res = await db.restoreMasterSnapshotToSupabase(snap.payload);
+      await loadInitialData();
+      const summary = Object.entries(res.restoredCounts)
+        .filter(([, val]) => val > 0)
+        .map(([k, val]) => `${k}: ${val}`)
+        .join(', ');
+      setArchiveNotice(
+        `Berhasil pulihkan langsung dari memori browser (${summary || 'selesai'}).${res.notes.length > 0 ? ' Catatan: ' + res.notes.join(' | ') : ''}`
+      );
+    } catch (err: any) {
+      setArchiveNotice(`Gagal memulihkan cache browser: ${err?.message || 'Error'}`);
+    } finally {
+      setArchivingAction(false);
+    }
+  };
+
   const AUTO_RETENTION_SQL = `-- 1. Buat Tabel Rekap Penjualan Harian Abadi + Fungsi Auto-Arsip 90 Hari
 -- Jalankan 1x di Supabase Dashboard -> SQL Editor (aman dijalankan ulang / idempotent)
 
@@ -867,7 +901,7 @@ SELECT cron.schedule('pakagan-auto-archive-90d', '0 21 * * 6', $$SELECT archive_
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-300">
-                    Pemakaian DB diperkirakan <strong className="text-white">{dbHealth.estimatedDbMb} MB</strong> dari kuota <strong className="text-white">{dbHealth.quotaMb} MB</strong> ({Math.min(100, Number(((dbHealth.estimatedDbMb / dbHealth.quotaMb) * 100).toFixed(1)))}%). Keep-Alive 3 harian aktif di GitHub Actions.
+                    Pemakaian DB diperkirakan <strong className="text-white">{dbHealth.estimatedDbMb} MB</strong> dari kuota <strong className="text-white">{dbHealth.quotaMb} MB</strong> ({Math.min(100, Number(((dbHealth.estimatedDbMb / dbHealth.quotaMb) * 100).toFixed(1)))}%). Engine: <strong className="text-cyan-300">Cloudflare D1 (5 Juta Baca/Hari • Cron Minggu 04:00 WIB Aktif)</strong>.
                   </p>
                   {!dbHealth.rekapTableReady && (
                     <p className="text-[11px] text-amber-300">
@@ -1022,6 +1056,16 @@ SELECT cron.schedule('pakagan-auto-archive-90d', '0 21 * * 6', $$SELECT archive_
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
+                onClick={handleDirectRestoreFromBrowserCache}
+                disabled={archivingAction}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-slate-950 font-black text-xs inline-flex items-center gap-2 cursor-pointer shadow-lg shadow-emerald-600/20"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>Pulihkan Langsung dari Browser Ini ke D1</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handleExportBrowserSnapshot}
                 className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer"
               >
@@ -1040,10 +1084,10 @@ SELECT cron.schedule('pakagan-auto-archive-90d', '0 21 * * 6', $$SELECT archive_
                 type="button"
                 onClick={() => restoreFileInputRef.current?.click()}
                 disabled={archivingAction}
-                className="px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 text-emerald-300 border border-emerald-500/40 font-bold text-xs inline-flex items-center gap-2 cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-50 text-cyan-300 border border-cyan-500/40 font-bold text-xs inline-flex items-center gap-2 cursor-pointer"
               >
                 <Upload className="w-4 h-4" />
-                <span>Pulihkan File JSON ke Supabase Aktif</span>
+                <span>Pulihkan File JSON ke D1</span>
               </button>
             </div>
           </div>

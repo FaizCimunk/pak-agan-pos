@@ -442,14 +442,14 @@ export default function AdminDashboardPage() {
         .subscribe();
     }
 
-    // 2. Polling cadangan ultra-hemat (5 menit & hanya saat tab sedang dilihat aktif)
+    // 2. Polling sinkronisasi Cloudflare D1 (45 detik saat tab sedang dilihat aktif)
     const pollInterval = setInterval(() => {
       if (typeof document !== 'undefined') {
         if (document.visibilityState !== 'visible') return;
         if (document.querySelector('.fixed.inset-0.z-50')) return;
       }
       refreshSalesAndShiftData('live_delta');
-    }, 300000);
+    }, 45000);
 
     return () => {
       window.removeEventListener('pak_agan_db_updated', handleUpdate);

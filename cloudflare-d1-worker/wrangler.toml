@@ -1,0 +1,12 @@
+name = "pak-agan-pos-api"
+main = "src/index.ts"
+compatibility_date = "2024-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "pak-agan-pos-db"
+database_id = "2ecc1c11-f06e-4d46-9f81-784f516fdbf0"
+
+[triggers]
+# Auto-arsip rekap abadi & bersihkan struk > 90 hari setiap Minggu jam 04:00 WIB (21:00 UTC Sabtu)
+crons = ["0 21 * * 6"]

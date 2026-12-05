@@ -77,6 +77,40 @@ const STORAGE_KEYS = {
   REKAP_HARIAN: 'pak_agan_rekap_penjualan_harian_v1',
 };
 
+const PRESERVED_D1_BACKUP_KEY = 'pak_agan_pre_d1_snapshot_v1';
+
+function freezeBrowserCacheIfNeeded(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (localStorage.getItem(PRESERVED_D1_BACKUP_KEY)) return;
+    const rawCabang = localStorage.getItem(STORAGE_KEYS.CABANG);
+    const rawMenu = localStorage.getItem(STORAGE_KEYS.MENU);
+    const rawKar = localStorage.getItem(STORAGE_KEYS.KARYAWAN);
+    const cabangs = rawCabang ? JSON.parse(rawCabang) : [];
+    const menus = rawMenu ? JSON.parse(rawMenu) : [];
+    const kars = rawKar ? JSON.parse(rawKar) : [];
+    if ((Array.isArray(menus) && menus.length > 0) || (Array.isArray(cabangs) && cabangs.length > 0) || (Array.isArray(kars) && kars.length > 1)) {
+      const snapshot = {
+        version: 'pakagan-master-snapshot-v1',
+        exportedAt: new Date().toISOString(),
+        cabang: Array.isArray(cabangs) ? cabangs : [],
+        menu: Array.isArray(menus) ? menus : [],
+        karyawan: Array.isArray(kars) ? kars : [],
+        absensi: loadLocal(STORAGE_KEYS.ABSENSI, []),
+        payroll: loadLocal(STORAGE_KEYS.PAYROLL, []),
+        expenses: loadLocal(STORAGE_KEYS.EXPENSES, []),
+        fixedCost: loadLocal(STORAGE_KEYS.FIXED_COST_PAYMENTS, []),
+        tabungan: loadLocal(STORAGE_KEYS.TABUNGAN_KARYAWAN, []),
+        shifts: loadLocal(STORAGE_KEYS.SHIFTS, []),
+        rekapHarian: loadLocal(STORAGE_KEYS.REKAP_HARIAN, []),
+      };
+      localStorage.setItem(PRESERVED_D1_BACKUP_KEY, JSON.stringify(snapshot));
+    }
+  } catch (e) {
+    console.warn('freezeBrowserCacheIfNeeded warning:', e);
+  }
+}
+
 // In-Memory state initialization
 function loadLocal<T>(key: string, defaultVal: T): T {
   if (typeof window === 'undefined') return defaultVal;
@@ -573,6 +607,7 @@ export class PosDatabase {
   // CABANG (10 CABANG RESMI)
   // --------------------------------------------------------------------------
   async getCabangList(): Promise<Cabang[]> {
+    freezeBrowserCacheIfNeeded();
     const hydrateCabangList = (items: Cabang[]): Cabang[] =>
       items.map(c => ({
         ...c,
@@ -746,13 +781,15 @@ export class PosDatabase {
   }
 
   async getMenuList(): Promise<MenuItem[]> {
+    freezeBrowserCacheIfNeeded();
+    const localMenus = loadLocal<MenuItem[]>(STORAGE_KEYS.MENU, isSupabaseConfigured ? [] : INITIAL_MENU);
     if (isSupabaseConfigured && supabase) {
       try {
         const { data, error } = await supabase
           .from('menu')
           .select('*, kategori:kategori_menu(nama)')
           .order('created_at', { ascending: true });
-        if (!error && Array.isArray(data)) {
+        if (!error && Array.isArray(data) && data.length > 0) {
           const mapped: MenuItem[] = data.map(item => decodeMenuRecord(item));
           saveLocal(STORAGE_KEYS.MENU, mapped);
           return mapped;
@@ -761,8 +798,7 @@ export class PosDatabase {
         console.warn('Fallback to local menu data:', e);
       }
     }
-    const local = loadLocal<MenuItem[]>(STORAGE_KEYS.MENU, isSupabaseConfigured ? [] : INITIAL_MENU);
-    return local.map(item => decodeMenuRecord(item));
+    return localMenus.map(item => decodeMenuRecord(item));
   }
 
   async saveMenu(item: Partial<MenuItem>): Promise<MenuItem> {
@@ -970,6 +1006,8 @@ export class PosDatabase {
   }
 
   async getAllKaryawan(): Promise<Karyawan[]> {
+    freezeBrowserCacheIfNeeded();
+    const local = loadLocal<Karyawan[]>(STORAGE_KEYS.KARYAWAN, INITIAL_KARYAWAN);
     if (isSupabaseConfigured && supabase) {
       try {
         const { data, error } = await withQueryTimeout(
@@ -979,7 +1017,7 @@ export class PosDatabase {
             .neq('is_active', false)
             .order('nama', { ascending: true })
         );
-        if (!error && Array.isArray(data)) {
+        if (!error && Array.isArray(data) && (data.length > 1 || local.length <= 1)) {
           const decoded = data
             .map(decodeKaryawanRecord)
             .filter(k => !isKaryawanMarkedDeleted(k));
@@ -990,7 +1028,6 @@ export class PosDatabase {
         console.warn('Fallback to local karyawan:', e);
       }
     }
-    const local = loadLocal<Karyawan[]>(STORAGE_KEYS.KARYAWAN, INITIAL_KARYAWAN);
     return local
       .map(decodeKaryawanRecord)
       .filter(k => !isKaryawanMarkedDeleted(k));
@@ -6094,16 +6131,30 @@ export class PosDatabase {
       rekapHarian: RekapPenjualanHarian[];
     };
   } {
-    const cabang = loadLocal<Cabang[]>(STORAGE_KEYS.CABANG, []);
-    const menu = loadLocal<MenuItem[]>(STORAGE_KEYS.MENU, []);
-    const karyawan = loadLocal<Karyawan[]>(STORAGE_KEYS.KARYAWAN, []);
-    const absensi = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, []);
-    const payroll = loadLocal<Payroll[]>(STORAGE_KEYS.PAYROLL, []);
-    const expenses = loadLocal<PengeluaranKasbon[]>(STORAGE_KEYS.EXPENSES, []);
-    const fixedCost = loadLocal<PembayaranFixedCostBulanan[]>(STORAGE_KEYS.FIXED_COST_PAYMENTS, []);
-    const tabungan = loadLocal<TabunganKaryawanItem[]>(STORAGE_KEYS.TABUNGAN_KARYAWAN, []);
-    const shifts = loadLocal<Shift[]>(STORAGE_KEYS.SHIFTS, []);
-    const rekapHarian = loadLocal<RekapPenjualanHarian[]>(STORAGE_KEYS.REKAP_HARIAN, []);
+    let cabang = loadLocal<Cabang[]>(STORAGE_KEYS.CABANG, []);
+    let menu = loadLocal<MenuItem[]>(STORAGE_KEYS.MENU, []);
+    let karyawan = loadLocal<Karyawan[]>(STORAGE_KEYS.KARYAWAN, []);
+    let absensi = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, []);
+    let payroll = loadLocal<Payroll[]>(STORAGE_KEYS.PAYROLL, []);
+    let expenses = loadLocal<PengeluaranKasbon[]>(STORAGE_KEYS.EXPENSES, []);
+    let fixedCost = loadLocal<PembayaranFixedCostBulanan[]>(STORAGE_KEYS.FIXED_COST_PAYMENTS, []);
+    let tabungan = loadLocal<TabunganKaryawanItem[]>(STORAGE_KEYS.TABUNGAN_KARYAWAN, []);
+    let shifts = loadLocal<Shift[]>(STORAGE_KEYS.SHIFTS, []);
+    let rekapHarian = loadLocal<RekapPenjualanHarian[]>(STORAGE_KEYS.REKAP_HARIAN, []);
+
+    const frozen = loadLocal<any>(PRESERVED_D1_BACKUP_KEY, null);
+    if (frozen) {
+      if (Array.isArray(frozen.cabang) && frozen.cabang.length > cabang.length) cabang = frozen.cabang;
+      if (Array.isArray(frozen.menu) && frozen.menu.length > menu.length) menu = frozen.menu;
+      if (Array.isArray(frozen.karyawan) && frozen.karyawan.length > karyawan.length) karyawan = frozen.karyawan;
+      if (Array.isArray(frozen.absensi) && frozen.absensi.length > absensi.length) absensi = frozen.absensi;
+      if (Array.isArray(frozen.payroll) && frozen.payroll.length > payroll.length) payroll = frozen.payroll;
+      if (Array.isArray(frozen.expenses) && frozen.expenses.length > expenses.length) expenses = frozen.expenses;
+      if (Array.isArray(frozen.fixedCost) && frozen.fixedCost.length > fixedCost.length) fixedCost = frozen.fixedCost;
+      if (Array.isArray(frozen.tabungan) && frozen.tabungan.length > tabungan.length) tabungan = frozen.tabungan;
+      if (Array.isArray(frozen.shifts) && frozen.shifts.length > shifts.length) shifts = frozen.shifts;
+      if (Array.isArray(frozen.rekapHarian) && frozen.rekapHarian.length > rekapHarian.length) rekapHarian = frozen.rekapHarian;
+    }
 
     return {
       counts: {
