@@ -21,6 +21,7 @@ export default function ReceiptModal({
   onClose,
 }: ReceiptModalProps) {
   const [printed, setPrinted] = useState<boolean>(autoPrinted);
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
   const [isBluetoothReady, setIsBluetoothReady] = useState<boolean>(() => printerService.isPrinterConnected());
   const [showReceiptDetail, setShowReceiptDetail] = useState(false);
   const [showWaInput, setShowWaInput] = useState(false);
@@ -45,6 +46,8 @@ export default function ReceiptModal({
   }, [onClose, showWaInput, showKitchenModal]);
 
   const handlePrintManual = async () => {
+    if (isPrinting) return;
+    setIsPrinting(true);
     try {
       const bytes = printerService.buildReceiptCommands(transaksi, cabang);
       const isBtConnected = printerService.isPrinterConnected();
@@ -54,7 +57,7 @@ export default function ReceiptModal({
           setPrinted(true);
           setIsBluetoothReady(true);
         } else {
-          alert('Printer sedang memproses atau belum siap. Silakan coba sesaat lagi.');
+          alert('Printer sedang memproses atau baru selesai mencetak. Silakan tunggu 1 detik lalu coba lagi.');
         }
       } else {
         // Trigger 58mm browser print hanya jika belum connect Bluetooth
@@ -63,6 +66,8 @@ export default function ReceiptModal({
       }
     } catch (err) {
       console.warn('Print failed:', err);
+    } finally {
+      setIsPrinting(false);
     }
   };
 
@@ -236,10 +241,13 @@ export default function ReceiptModal({
                 <button
                   type="button"
                   onClick={handlePrintManual}
-                  className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-[11px] transition-colors btn-tactile flex items-center space-x-1"
+                  disabled={isPrinting}
+                  className={`px-3 py-1.5 rounded-xl font-extrabold text-[11px] transition-colors btn-tactile flex items-center space-x-1 ${
+                    isPrinting ? 'bg-slate-400 text-white cursor-not-allowed' : 'bg-slate-900 hover:bg-slate-800 text-white'
+                  }`}
                 >
                   <Printer className="w-3 h-3 text-amber-400" />
-                  <span>Cetak 58mm</span>
+                  <span>{isPrinting ? 'Mencetak...' : 'Cetak 58mm'}</span>
                 </button>
               </div>
             </div>

@@ -165,9 +165,15 @@ class EscPosBuilder {
   }
 
   text(str: string) {
-    // Sanitasi karakter khusus: ganti non-breaking space (\u00a0 / \u202F) menjadi spasi biasa (ASCII 0x20)
-    // agar tidak muncul karakter "á" pada printer thermal Bluetooth
-    const cleanStr = str.replace(/[\u00a0\u202F]/g, ' ');
+    // Sanitasi ketat karakter thermal ESC/POS:
+    // Ganti spasi khusus & dash Unicode, buang emoji/kontrol byte (<0x20 atau >0x7E)
+    // agar mikrokontroler printer 58mm tidak pernah salah tafsir byte menjadi perintah feed terus-menerus
+    const cleanStr = (str || '')
+      .replace(/[\u00a0\u202F]/g, ' ')
+      .replace(/[\u2013\u2014]/g, '-')
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/[^\x20-\x7E\n]/g, '');
     const encoder = new TextEncoder();
     const bytes = encoder.encode(cleanStr);
     for (let i = 0; i < bytes.length; i++) {
@@ -298,6 +304,7 @@ class BluetoothPrinterService {
   }
 
   private isPrintingBusy: boolean = false;
+  private lastPrintCompletedAt: number = 0;
 
   isPrinterConnected(): boolean {
     if (this.isNativeApp()) return true;
@@ -311,8 +318,10 @@ class BluetoothPrinterService {
   }
 
   async printRaw(bytes: Uint8Array): Promise<boolean> {
-    if (this.isPrintingBusy) {
-      console.warn('Printer sedang memproses antrean sebelumnya.');
+    if (!bytes || bytes.length === 0) return false;
+    const now = Date.now();
+    if (this.isPrintingBusy || now - this.lastPrintCompletedAt < 800) {
+      console.warn('Printer sedang memproses atau jeda anti-dobel aktif.');
       return false;
     }
     this.isPrintingBusy = true;
@@ -331,6 +340,7 @@ class BluetoothPrinterService {
             text: binary,
             openDrawer: true,
           }));
+          this.lastPrintCompletedAt = Date.now();
           return true;
         } catch (e) {
           console.warn('Native WebView bridge print error:', e);
@@ -341,18 +351,21 @@ class BluetoothPrinterService {
       // 2. Web Bluetooth BLE Characteristic (Aman untuk RPP02N & Printer Portable 58mm)
       if (!this.characteristic) return false;
       try {
-        // Gunakan paket kecil (40 bytes) dengan jeda 25ms agar buffer mikrokontroler RPP02N tidak overflow/macet
-        const CHUNK_SIZE = 40;
+        // Paket 20-byte standar ATT BLE MTU agar tidak terpotong di HP Android mana pun
+        // dan buffer UART RPP02N tidak overflow/feed kertas terus-menerus
+        const CHUNK_SIZE = 20;
+        const canWriteWithResponse = typeof this.characteristic.writeValueWithResponse === 'function';
+        const delayMs = canWriteWithResponse ? 25 : 45;
         for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
           const chunk = bytes.slice(i, i + CHUNK_SIZE);
-          if (this.characteristic.writeValueWithResponse) {
+          if (canWriteWithResponse) {
             await this.characteristic.writeValueWithResponse(chunk);
           } else {
             await this.characteristic.writeValueWithoutResponse(chunk);
           }
-          // Jeda singkat antar-paket BLE agar printer tidak ngelag atau feed kertas terus-menerus
-          await new Promise(resolve => setTimeout(resolve, 25));
+          await new Promise(resolve => setTimeout(resolve, delayMs));
         }
+        this.lastPrintCompletedAt = Date.now();
         return true;
       } catch (e) {
         console.error('Error writing bytes to printer:', e);
