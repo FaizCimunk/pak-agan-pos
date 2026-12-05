@@ -144,17 +144,27 @@ class D1QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
 
   private async execute(): Promise<QueryResult<T>> {
     try {
-      const url = new URL(`${this.baseUrl}/rest/v1/${this.table}`);
-      if (this.selectCols && (this.method === 'GET' || this.method === 'HEAD')) {
-        url.searchParams.set('select', this.selectCols);
-      }
-      for (const [k, v] of this.filters) {
-        url.searchParams.append(k, v);
-      }
-      if (this.orderParam) url.searchParams.set('order', this.orderParam);
-      if (this.limitNum !== null) url.searchParams.set('limit', String(this.limitNum));
-      if (this.offsetNum !== null) url.searchParams.set('offset', String(this.offsetNum));
-      if (this.onConflictCols) url.searchParams.set('on_conflict', this.onConflictCols);
+      const preferSameOrigin =
+        typeof window !== 'undefined' &&
+        (window.location.hostname.endsWith('.vercel.app') ||
+          window.location.hostname.endsWith('.pages.dev') ||
+          window.location.hostname.endsWith('.ivokgrup.com'));
+      const activeBase = preferSameOrigin ? window.location.origin : this.baseUrl;
+
+      const buildUrl = (base: string) => {
+        const url = new URL(`${base}/rest/v1/${this.table}`);
+        if (this.selectCols && (this.method === 'GET' || this.method === 'HEAD')) {
+          url.searchParams.set('select', this.selectCols);
+        }
+        for (const [k, v] of this.filters) {
+          url.searchParams.append(k, v);
+        }
+        if (this.orderParam) url.searchParams.set('order', this.orderParam);
+        if (this.limitNum !== null) url.searchParams.set('limit', String(this.limitNum));
+        if (this.offsetNum !== null) url.searchParams.set('offset', String(this.offsetNum));
+        if (this.onConflictCols) url.searchParams.set('on_conflict', this.onConflictCols);
+        return url.toString();
+      };
 
       const preferParts: string[] = [];
       if (this.wantCountExact || this.headOnly) preferParts.push('count=exact');
@@ -168,14 +178,28 @@ class D1QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
       };
       if (preferParts.length > 0) headers['Prefer'] = preferParts.join(',');
 
-      const res = await fetch(url.toString(), {
+      const init: RequestInit = {
         method: this.method,
         headers,
         body:
           this.method === 'POST' || this.method === 'PATCH'
             ? JSON.stringify(this.bodyPayload)
             : undefined,
-      });
+      };
+
+      let res: Response;
+      try {
+        res = await fetch(buildUrl(activeBase), init);
+        if (preferSameOrigin && res.status === 404 && activeBase !== this.baseUrl) {
+          res = await fetch(buildUrl(this.baseUrl), init);
+        }
+      } catch (primaryErr) {
+        if (preferSameOrigin && activeBase !== this.baseUrl) {
+          res = await fetch(buildUrl(this.baseUrl), init);
+        } else {
+          throw primaryErr;
+        }
+      }
 
       let count: number | null = null;
       const contentRange = res.headers.get('Content-Range');

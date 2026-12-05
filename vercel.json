@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/rest/v1/:path*",
+      "destination": "https://pak-agan-pos-api.serabibawel.workers.dev/rest/v1/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://pak-agan-pos-api.serabibawel.workers.dev/health"
+    }
+  ]
+}

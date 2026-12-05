@@ -120,122 +120,6 @@ export default function AdminDashboardPage() {
     setSelectedBossSummaryDate(getTodayDateString(base));
   };
 
-  // Status sinkronisasi Cloudflare D1 + Pemulihan 1-klik langsung dari memori browser Admin
-  const [d1SyncStatus, setD1SyncStatus] = useState<{
-    checked: boolean;
-    cabang: number;
-    menu: number;
-    karyawan: number;
-    localCabang: number;
-    localMenu: number;
-    localKaryawan: number;
-  } | null>(null);
-  const [d1Restoring, setD1Restoring] = useState<boolean>(false);
-  const [d1RestoreMsg, setD1RestoreMsg] = useState<string>('');
-  const d1FileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const checkD1SyncStatus = useCallback(async () => {
-    try {
-      const [stats, localSnap] = await Promise.all([
-        db.getDatabaseHealthStats(90),
-        Promise.resolve(db.exportLocalBrowserSnapshot())
-      ]);
-      setD1SyncStatus({
-        checked: true,
-        cabang: Number(stats?.counts?.cabang || 0),
-        menu: Number(stats?.counts?.menu || 0),
-        karyawan: Number(stats?.counts?.karyawan || 0),
-        localCabang: Number(localSnap?.counts?.cabang || 0),
-        localMenu: Number(localSnap?.counts?.menu || 0),
-        localKaryawan: Number(localSnap?.counts?.karyawan || 0)
-      });
-    } catch (err) {
-      console.warn('checkD1SyncStatus error:', err);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    checkD1SyncStatus();
-  }, [isAuthenticated, checkD1SyncStatus]);
-
-  const handleRestoreBrowserSnapshotToD1 = async () => {
-    setD1Restoring(true);
-    setD1RestoreMsg('');
-    try {
-      const snap = db.exportLocalBrowserSnapshot();
-      const totalLocal =
-        snap.counts.cabang +
-        snap.counts.menu +
-        snap.counts.karyawan +
-        snap.counts.fixedCost +
-        snap.counts.expenses;
-      if (totalLocal === 0) {
-        setD1RestoreMsg(
-          'Memori browser ini tidak menyimpan data cabang/menu. Silakan buka di browser laptop yang tadi menampilkan 10 Cabang/Menu atau unggah file backup .JSON.'
-        );
-        return;
-      }
-      const res = await db.restoreMasterSnapshotToSupabase(snap.payload);
-      await checkD1SyncStatus();
-      await refreshAllData();
-      const r = res.restoredCounts || {};
-      const detail = `Cabang: ${r.cabang ?? 0}, Menu: ${r.menu ?? 0}, Staf: ${r.karyawan ?? 0}, FixedCost: ${r.fixedCost ?? 0}, Kasbon/Belanja: ${r.expenses ?? 0}`;
-      setD1RestoreMsg(
-        `BERHASIL masuk ke Cloudflare D1! (${detail}). Semua APK kasir sekarang sudah bisa dibuka & login ulang.${
-          res.notes && res.notes.length > 0 ? ' Catatan: ' + res.notes.slice(0, 2).join('; ') : ''
-        }`
-      );
-    } catch (err: any) {
-      setD1RestoreMsg(`Gagal memulihkan ke D1: ${err?.message || 'Coba ulangi beberapa detik lagi.'}`);
-    } finally {
-      setD1Restoring(false);
-    }
-  };
-
-  const handleDownloadBrowserSnapshotJson = () => {
-    try {
-      const snap = db.exportLocalBrowserSnapshot();
-      const blob = new Blob([JSON.stringify(snap.payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `backup-pak-agan-${getTodayDateString()}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setD1RestoreMsg(
-        `File backup .JSON berhasil diunduh (Cabang: ${snap.counts.cabang}, Menu: ${snap.counts.menu}, Staf: ${snap.counts.karyawan}).`
-      );
-    } catch (err: any) {
-      setD1RestoreMsg(`Gagal mengunduh JSON: ${err?.message || 'Unknown error'}`);
-    }
-  };
-
-  const handleUploadSnapshotJsonToD1 = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setD1Restoring(true);
-    setD1RestoreMsg('');
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      const res = await db.restoreMasterSnapshotToSupabase(parsed);
-      await checkD1SyncStatus();
-      await refreshAllData();
-      const r = res.restoredCounts || {};
-      setD1RestoreMsg(
-        `BERHASIL pulihkan file "${file.name}" ke Cloudflare D1! (Cabang: ${r.cabang ?? 0}, Menu: ${r.menu ?? 0}, Staf: ${r.karyawan ?? 0}).`
-      );
-    } catch (err: any) {
-      setD1RestoreMsg(`Gagal membaca/memulihkan file JSON: ${err?.message || 'Format tidak valid'}`);
-    } finally {
-      setD1Restoring(false);
-      e.target.value = '';
-    }
-  };
-
   // Modals
   const [selectedCabangForEdit, setSelectedCabangForEdit] = useState<Cabang | null>(null);
   const [selectedCabangForFixedCost, setSelectedCabangForFixedCost] = useState<Cabang | null>(null);
@@ -296,6 +180,8 @@ export default function AdminDashboardPage() {
   // Fixed Cost Monthly Payments & Deduction Mode (Kas Riil vs Cadangan Amortisasi /30 Hr)
   const [fixedCostPayments, setFixedCostPayments] = useState<PembayaranFixedCostBulanan[]>([]);
   const [fixedCostDeductionMode, setFixedCostDeductionMode] = useState<'kas_riil' | 'cadangan_amortisasi'>('kas_riil');
+  // Scope Fixed Cost 10 Cabang: default hanya menghitung cabang yg sudah lapor/tutup shift hari itu agar tidak langsung minus besar di pagi/siang hari
+  const [fixedCostScope, setFixedCostScope] = useState<'active_only' | 'all_branches'>('active_only');
   // Upah Staf Deduction Mode (Default: Presensi Riil Hadir & Di-ACC, opsional: Standar /6 Hr)
   const [upahDeductionMode, setUpahDeductionMode] = useState<'presensi_riil' | 'standar_harian'>('presensi_riil');
 
@@ -309,6 +195,10 @@ export default function AdminDashboardPage() {
       if (savedFcMode === 'kas_riil' || savedFcMode === 'cadangan_amortisasi') {
         setFixedCostDeductionMode(savedFcMode);
       }
+      const savedFcScope = localStorage.getItem('pakagan_fixed_cost_scope');
+      if (savedFcScope === 'active_only' || savedFcScope === 'all_branches') {
+        setFixedCostScope(savedFcScope);
+      }
     }
   }, []);
 
@@ -316,6 +206,13 @@ export default function AdminDashboardPage() {
     setFixedCostDeductionMode(mode);
     if (typeof window !== 'undefined') {
       localStorage.setItem('pakagan_fixed_cost_mode', mode);
+    }
+  };
+
+  const handleChangeFixedCostScope = (scope: 'active_only' | 'all_branches') => {
+    setFixedCostScope(scope);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('pakagan_fixed_cost_scope', scope);
     }
   };
 
@@ -518,6 +415,42 @@ export default function AdminDashboardPage() {
     }
   }, [selectedMonthKey, refreshSalesAndShiftData]);
 
+  // Sync ringan khusus Persetujuan (Presensi & Belanja), Fixed Cost, & Rekap Tutup Shift (tanpa tarik struk transaksi ribuan baris)
+  const [manualSyncing, setManualSyncing] = useState<boolean>(false);
+
+  const refreshOperationalOnly = useCallback(async () => {
+    if (isRefreshingRef.current) return;
+    try {
+      const [expenses, abs, fcPayments, rekapRes] = await Promise.all([
+        db.getPengeluaranList(),
+        db.getAbsensiList(),
+        db.getFixedCostPayments(),
+        db.getRekapHarianList(),
+      ]);
+      setExpenseList(expenses);
+      setAbsensiList(abs);
+      setFixedCostPayments(fcPayments);
+      setRekapHarianList(rekapRes.list);
+
+      const shifts = await db.getShiftList(undefined, {
+        transactions: transaksiListRef.current,
+        expenses,
+      });
+      setShiftList(shifts);
+    } catch (err) {
+      console.warn('refreshOperationalOnly error:', err);
+    }
+  }, []);
+
+  const handleManualSyncAdmin = async () => {
+    setManualSyncing(true);
+    try {
+      await refreshAllData();
+    } finally {
+      setManualSyncing(false);
+    }
+  };
+
   useEffect(() => {
     refreshAllData();
 
@@ -529,16 +462,42 @@ export default function AdminDashboardPage() {
     };
 
     const handleUpdate = () => scheduleFullRefresh();
+    const handleFocusRefresh = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        refreshOperationalOnly();
+      }
+    };
+
     window.addEventListener('pak_agan_db_updated', handleUpdate);
     window.addEventListener('storage', handleUpdate);
+    window.addEventListener('focus', handleFocusRefresh);
+    document.addEventListener('visibilitychange', handleFocusRefresh);
+
+    // Sync ringan setiap 30 detik agar pengajuan Absensi & Belanja Kasir selalu riil muncul di Pusat Persetujuan (tanpa tarik struk transaksi)
+    const opInterval = setInterval(() => {
+      if (typeof document !== 'undefined') {
+        if (document.visibilityState !== 'visible') return;
+        if (document.querySelector('.fixed.inset-0.z-50')) return;
+      }
+      refreshOperationalOnly();
+    }, 30000);
 
     return () => {
       window.removeEventListener('pak_agan_db_updated', handleUpdate);
       window.removeEventListener('storage', handleUpdate);
+      window.removeEventListener('focus', handleFocusRefresh);
+      document.removeEventListener('visibilitychange', handleFocusRefresh);
+      clearInterval(opInterval);
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       if (salesTimerRef.current) clearTimeout(salesTimerRef.current);
     };
-  }, [refreshAllData]);
+  }, [refreshAllData, refreshOperationalOnly]);
+
+  // Saat berpindah tab (Persetujuan, Absensi, Belanja, Fix Cost, Ringkasan), segarkan data operasional terbaru dari server
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    refreshOperationalOnly();
+  }, [activeTab, isAuthenticated, refreshOperationalOnly]);
 
   // Filtered Transaksi
   const filteredTransaksi = useMemo(() => {
@@ -1022,6 +981,11 @@ export default function AdminDashboardPage() {
       const totalKerugianTutupBuku =
         branchLossTrx.length > 0 ? lossFromCancelledTrx : (lossFromShiftNotes || lossFromArchived);
 
+      const hasClosedShift = shiftList.some(
+        s => s.status === 'closed' && isBranchMatch(s.cabang_id, cabang.id) && getShiftOperationalDate(s) === targetDate
+      );
+      const hasDailyReportActivity = hasClosedShift || omzetKotor > 0 || stafHadirCount > 0 || totalBelanjaLaci > 0;
+
       // Total Potongan Harian = Fixed Cost Efektif + Gaji Karyawan + HPP Bahan + Belanja Laci Toko + Kerugian Tutup Buku
       const totalPotongan = effectiveFixedCost + totalGajiKaryawan + totalHppBahan + totalBelanjaLaci + totalKerugianTutupBuku;
       const uangBersihBoss = omzetKotor - totalPotongan;
@@ -1050,6 +1014,7 @@ export default function AdminDashboardPage() {
         stafSakitIzinCount,
         stafPendingCount,
         branchWorkersCount: branchWorkers.length,
+        hasDailyReportActivity,
       };
     });
 
@@ -1096,6 +1061,8 @@ export default function AdminDashboardPage() {
       : bossDailyProfits.branchBreakdowns.filter(b => b.cabang.id === selectedCabangId);
 
     const currentMonthKey = (selectedBossSummaryDate || '2026-10').slice(0, 7);
+    const reportedBranches = targetBreakdowns.filter(b => b.hasDailyReportActivity);
+    const fixedCostSource = isAll && fixedCostScope === 'active_only' ? reportedBranches : targetBreakdowns;
 
     let totalSewaWajib = 0;
     let totalWifiWajib = 0;
@@ -1109,7 +1076,7 @@ export default function AdminDashboardPage() {
 
     let fullySettledBranchCount = 0;
 
-    targetBreakdowns.forEach(b => {
+    fixedCostSource.forEach(b => {
       totalSewaWajib += b.sewaHarian;
       totalWifiWajib += b.wifiListrikHarian;
       totalIuranWajib += b.iuranHarian;
@@ -1142,7 +1109,7 @@ export default function AdminDashboardPage() {
       }
     });
 
-    const isAllTargetFullySettled = targetBreakdowns.length > 0 && fullySettledBranchCount === targetBreakdowns.length;
+    const isAllTargetFullySettled = fixedCostSource.length > 0 && fullySettledBranchCount === fixedCostSource.length;
     const amortizedFixedCost = totalSewaWajib + totalWifiWajib + totalIuranWajib + totalLainWajib;
     const effectiveFixedCost = effectiveSewa + effectiveWifi + effectiveIuran + effectiveLain;
 
@@ -1170,6 +1137,8 @@ export default function AdminDashboardPage() {
       amortizedFixedCost,
       isAllTargetFullySettled,
       fullySettledBranchCount,
+      reportedBranchCount: reportedBranches.length,
+      fixedCostSourceCount: fixedCostSource.length,
       targetCount: targetBreakdowns.length,
       hpp,
       gaji,
@@ -1182,7 +1151,7 @@ export default function AdminDashboardPage() {
       stafPendingCount,
       totalWorkersCount,
     };
-  }, [bossDailyProfits, selectedCabangId, cabangList, fixedCostPayments, fixedCostDeductionMode, selectedBossSummaryDate, upahDeductionMode]);
+  }, [bossDailyProfits, selectedCabangId, cabangList, fixedCostPayments, fixedCostDeductionMode, fixedCostScope, selectedBossSummaryDate, upahDeductionMode]);
 
   // --------------------------------------------------------------------------
   // POSISI UANG KASIR & CHANNEL TRANSAKSI (LACI, QRIS, SHOPEE, GOFOOD, GRAB)
@@ -1355,71 +1324,6 @@ export default function AdminDashboardPage() {
           </button>
         </div>
 
-        {/* BANNER PEMULIHAN D1 OTOMATIS (Hanya muncul saat Cloudflare D1 masih kosong cabang/menu) */}
-        {((d1SyncStatus?.checked && (d1SyncStatus.cabang === 0 || d1SyncStatus.menu === 0)) || d1RestoreMsg) && (
-          <div className="mb-4 rounded-2xl border-2 border-amber-400 bg-gradient-to-br from-amber-50 via-white to-emerald-50 p-4 shadow-md">
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span className="text-xs font-black uppercase tracking-wider text-amber-900">
-                    Aktivasi Server Baru Cloudflare D1 (1 Klik dari Browser Ini)
-                  </span>
-                </div>
-                <p className="text-xs text-slate-700 leading-relaxed">
-                  Server baru Cloudflare D1 masih kosong ({' '}
-                  <strong>Cloud D1:</strong> Cabang {d1SyncStatus?.cabang ?? 0}, Menu {d1SyncStatus?.menu ?? 0}, Staf{' '}
-                  {d1SyncStatus?.karyawan ?? 0} |{' '}
-                  <strong className="text-emerald-800">Memori Browser Ini:</strong> Cabang{' '}
-                  {d1SyncStatus?.localCabang ?? 0}, Menu {d1SyncStatus?.localMenu ?? 0}, Staf{' '}
-                  {d1SyncStatus?.localKaryawan ?? 0} ). Klik tombol hijau di bawah agar seluruh APK kasir langsung bisa dibuka &amp; login lagi.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={d1Restoring}
-                  onClick={handleRestoreBrowserSnapshotToD1}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-black shadow-md shadow-emerald-900/20 btn-tactile"
-                >
-                  <RotateCcw className={`w-3.5 h-3.5 ${d1Restoring ? 'animate-spin' : ''}`} />
-                  <span>{d1Restoring ? 'Menyinkronkan ke D1...' : 'Pulihkan Sekarang ke Cloudflare D1'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={d1Restoring}
-                  onClick={handleDownloadBrowserSnapshotJson}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold"
-                >
-                  <FileDown className="w-3.5 h-3.5" />
-                  <span>Backup .JSON</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={d1Restoring}
-                  onClick={() => d1FileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Unggah .JSON</span>
-                </button>
-                <input
-                  ref={d1FileInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={handleUploadSnapshotJsonToD1}
-                  className="hidden"
-                />
-              </div>
-            </div>
-            {d1RestoreMsg && (
-              <div className="mt-2.5 rounded-xl bg-white/90 border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-950">
-                {d1RestoreMsg}
-              </div>
-            )}
-          </div>
-        )}
-
         {/* ===================================================================== */}
         {/* MENU 1: RINGKASAN & 10 CABANG (ATAS: LAPORAN KASIR -> BAWAH: BERSIH) */}
         {/* ===================================================================== */}
@@ -1499,6 +1403,17 @@ export default function AdminDashboardPage() {
                     </button>
                   )}
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleManualSyncAdmin}
+                  disabled={manualSyncing}
+                  className="flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-sm text-xs font-bold transition-all btn-tactile cursor-pointer disabled:opacity-60"
+                  title="Tarik data Persetujuan Absensi, Belanja, Fixed Cost, & Rekap Tutup Shift terbaru"
+                >
+                  <RotateCcw className={`w-3.5 h-3.5 ${manualSyncing ? 'animate-spin' : ''}`} />
+                  <span>{manualSyncing ? 'Memuat...' : 'Segarkan'}</span>
+                </button>
 
                 <button
                   type="button"
@@ -1784,6 +1699,22 @@ export default function AdminDashboardPage() {
                         >
                           {fixedCostDeductionMode === 'kas_riil' ? 'Kas Riil' : 'Amortisasi'}
                         </button>
+                        {activeExecutiveSummary.isAll && (
+                          <button
+                            type="button"
+                            onClick={() => handleChangeFixedCostScope(fixedCostScope === 'active_only' ? 'all_branches' : 'active_only')}
+                            className={`text-[8.5px] font-bold px-1.5 py-0.5 rounded-full border transition-all cursor-pointer ${
+                              fixedCostScope === 'active_only'
+                                ? 'bg-blue-500/20 text-blue-200 border-blue-400/40 hover:bg-blue-500/30'
+                                : 'bg-white/10 text-white/80 border-white/20 hover:bg-white/20'
+                            }`}
+                            title="Klik untuk beralih hitung Fixed Cost: hanya toko yg sudah Tutup Shift/lapor vs Semua 10 Toko"
+                          >
+                            {fixedCostScope === 'active_only'
+                              ? `${activeExecutiveSummary.reportedBranchCount}/${activeExecutiveSummary.targetCount} Toko`
+                              : `Semua ${activeExecutiveSummary.targetCount}`}
+                          </button>
+                        )}
                       </div>
                     </div>
                     <div className={`text-base sm:text-lg xl:text-xl font-mono font-extrabold mt-1.5 tabular-nums tracking-tight break-words ${
@@ -1793,10 +1724,14 @@ export default function AdminDashboardPage() {
                     </div>
                   </div>
                   <span className="text-[10px] text-white/60 block mt-2">
-                    {activeExecutiveSummary.fixedCost === 0 
-                      ? '✓ Sewa & utilitas bulan ini lunas dibayar Boss (Omzet utuh)' 
+                    {activeExecutiveSummary.isAll && fixedCostScope === 'active_only' && activeExecutiveSummary.reportedBranchCount === 0
+                      ? `Menunggu cabang Tutup Shift (0/${activeExecutiveSummary.targetCount} Toko)`
+                      : activeExecutiveSummary.fixedCost === 0
+                      ? '✓ Sewa & utilitas bulan ini lunas dibayar Boss (Omzet utuh)'
+                      : activeExecutiveSummary.isAll && fixedCostScope === 'active_only'
+                      ? `Dihitung dari ${activeExecutiveSummary.reportedBranchCount}/${activeExecutiveSummary.targetCount} toko yg sudah lapor/tutup`
                       : fixedCostDeductionMode === 'kas_riil'
-                      ? `Sisa beban toko belum lunas (${activeExecutiveSummary.fullySettledBranchCount}/${activeExecutiveSummary.targetCount} Toko Lunas)`
+                      ? `Sisa beban toko belum lunas (${activeExecutiveSummary.fullySettledBranchCount}/${activeExecutiveSummary.fixedCostSourceCount} Toko Lunas)`
                       : 'Sewa, Wi-Fi, Sampah (/30 hr)'}
                   </span>
                 </div>
@@ -1943,7 +1878,7 @@ export default function AdminDashboardPage() {
                 </div>
 
                 <span className="text-[10px] text-emerald-300/80 font-medium">
-                  *Terhitung otomatis realtime saat transaksi kasir masuk, presensi di-ACC, belanja disetujui, atau kerugian tutup buku dicatat.
+                  *Omzet &amp; HPP terisi otomatis saat kasir Tutup Shift; presensi &amp; belanja dihitung riil setelah di-ACC Boss.
                 </span>
               </div>
 
