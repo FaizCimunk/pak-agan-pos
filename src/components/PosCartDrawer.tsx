@@ -131,7 +131,7 @@ export default function PosCartDrawer({
             <button
               type="button"
               onClick={onCloseMobile}
-              className="lg:hidden text-[10px] font-black bg-emerald-700 hover:bg-emerald-800 text-white px-2 py-0.5 rounded-lg transition-colors shadow-xs"
+              className="text-[10px] font-black bg-emerald-700 hover:bg-emerald-800 text-white px-2 py-0.5 rounded-lg transition-colors shadow-xs shrink-0"
               title="Kembali ke daftar menu untuk tambah pesanan"
             >
               + Tambah
@@ -153,7 +153,7 @@ export default function PosCartDrawer({
             <button
               type="button"
               onClick={onCloseMobile}
-              className="lg:hidden text-[11px] text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-extrabold flex items-center space-x-1 px-2.5 py-1 rounded-lg transition-colors"
+              className="text-[11px] text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-extrabold flex items-center space-x-1 px-2.5 py-1 rounded-lg transition-colors shrink-0"
               title="Kembali pilih menu lain"
             >
               <Plus className="w-3 h-3" />

@@ -24,6 +24,7 @@ interface PosTouchGridProps {
   onAddToCart: (item: MenuItem, temp?: 'panas' | 'dingin', customHarga?: number, varianNama?: string, customHpp?: number) => void;
   cart?: CartItem[];
   isLandscape?: boolean;
+  hasFloatingCartBar?: boolean;
 }
 
 export default function PosTouchGrid({
@@ -31,6 +32,7 @@ export default function PosTouchGrid({
   onAddToCart,
   cart = [],
   isLandscape = false,
+  hasFloatingCartBar = false,
 }: PosTouchGridProps) {
   const [selectedKatId, setSelectedKatId] = useState<'all' | 'serabi' | 'minuman' | 'makanan'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -330,7 +332,7 @@ export default function PosTouchGrid({
             )}
           </div>
         ) : (
-          <div className={`grid ${isLandscape ? 'grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5'} gap-2 pb-3`}>
+          <div className={`grid ${isLandscape ? 'grid-cols-3 md:grid-cols-4 xl:grid-cols-5' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5'} gap-2 ${hasFloatingCartBar ? 'pb-24' : 'pb-4'}`}>
             {filteredMenu.map(item => {
               const inCartQty = getItemQtyInCart(item.id);
               const isTapped = tappedItemId === item.id;

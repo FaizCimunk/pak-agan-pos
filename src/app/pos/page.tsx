@@ -77,13 +77,18 @@ export default function PosPage() {
   const [kitchenTicketTrx, setKitchenTicketTrx] = useState<Transaksi | null>(null);
   const [orientationMode, setOrientationMode] = useState<'portrait' | 'landscape'>('portrait');
   const [orientationFeedback, setOrientationFeedback] = useState<string | null>(null);
-  const [isScreenLandscape, setIsScreenLandscape] = useState<boolean>(false);
+  const [useDesktopSplitPane, setUseDesktopSplitPane] = useState<boolean>(false);
+  const [isCompactLandscape, setIsCompactLandscape] = useState<boolean>(false);
 
   useEffect(() => {
     const checkScreenOrientation = () => {
       if (typeof window === 'undefined') return;
-      const isLand = window.innerWidth > window.innerHeight && window.innerWidth >= 520;
-      setIsScreenLandscape(isLand);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      // Split pane samping kiri-kanan hanya dipakai di layar besar/desktop (>= 1024px dan tinggi >= 580px).
+      // Di HP maupun tablet ringkas (baik potret maupun miring/landscape), tetap tampil penuh tanpa sidebar pinggir.
+      setUseDesktopSplitPane(w >= 1024 && h >= 580);
+      setIsCompactLandscape(w > h && h < 580);
     };
 
     checkScreenOrientation();
@@ -95,7 +100,7 @@ export default function PosPage() {
     };
   }, []);
 
-  const isLandscapeLayout = orientationMode === 'landscape' || isScreenLandscape;
+  const isLandscapeLayout = isCompactLandscape || orientationMode === 'landscape';
 
   const router = useRouter();
   const currentCabangRef = useRef<Cabang | null>(null);
@@ -915,11 +920,11 @@ export default function PosPage() {
       />
 
       {/* Main Dual-Pane POS Interface */}
-      <main className={`pos-main-pane flex-1 flex overflow-hidden ${isLandscapeLayout ? 'p-1.5 sm:p-2 md:p-3 gap-1.5 sm:gap-2 md:gap-3' : 'p-2.5 sm:p-3.5 md:p-4 gap-2.5 sm:gap-3.5 md:gap-4'} max-w-[1440px] mx-auto w-full`}>
+      <main className={`pos-main-pane flex-1 flex overflow-hidden ${isLandscapeLayout ? 'p-1.5 sm:p-2 md:p-3 gap-2' : 'p-2.5 sm:p-3.5 md:p-4 gap-2.5 sm:gap-3.5 md:gap-4'} max-w-[1440px] mx-auto w-full`}>
         
         {/* Left Side: POS Touch Grid */}
         <section className="flex-1 flex flex-col min-w-0 overflow-hidden">
-          {editingBill && !isLandscapeLayout && (
+          {editingBill && !useDesktopSplitPane && (
             <div className="mb-2 px-3 py-1.5 rounded-xl bg-amber-500 text-white shadow-md flex items-center justify-between gap-2 text-xs shrink-0 animate-fadeIn">
               <div className="min-w-0">
                 <div className="font-black truncate flex items-center space-x-1.5">
@@ -927,19 +932,17 @@ export default function PosPage() {
                   <span className="truncate">Tambah Pesanan: {penanda || 'Belum Bayar'}</span>
                 </div>
                 <div className="text-[10px] text-amber-100 truncate">
-                  Ketuk menu di bawah untuk menambah, lalu simpan / bayar di panel kanan.
+                  Ketuk menu di bawah untuk menambah, lalu buka keranjang di bawah.
                 </div>
               </div>
               <div className="flex items-center space-x-1.5 shrink-0">
-                {!isLandscapeLayout && (
-                  <button
-                    type="button"
-                    onClick={() => setIsMobileCartOpen(true)}
-                    className="md:hidden px-2.5 py-1 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-[11px] shadow-xs"
-                  >
-                    Lihat ({cart.reduce((sum, it) => sum + it.qty, 0)})
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setIsMobileCartOpen(true)}
+                  className="px-2.5 py-1 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-[11px] shadow-xs"
+                >
+                  Lihat ({cart.reduce((sum, it) => sum + it.qty, 0)})
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -960,42 +963,45 @@ export default function PosPage() {
             onAddToCart={handleAddToCart}
             cart={cart}
             isLandscape={isLandscapeLayout}
+            hasFloatingCartBar={!useDesktopSplitPane && cart.length > 0}
           />
         </section>
 
-        {/* Right Side: Order Cart Drawer (Always side-by-side in Landscape, and on md+ Desktop) */}
-        <aside className={`${isLandscapeLayout ? 'flex w-[260px] sm:w-[275px] md:w-80 lg:w-96' : 'hidden md:flex w-72 md:w-80 lg:w-96'} flex-col shrink-0 h-full min-h-0`}>
-          <PosCartDrawer
-            items={cart}
-            customerName={customerName}
-            onCustomerNameChange={setCustomerName}
-            penanda={penanda}
-            onPenandaChange={setPenanda}
-            onUpdateQty={handleUpdateQty}
-            onUpdateNotes={handleUpdateNotes}
-            onToggleTemperature={handleToggleTemperature}
-            onRemoveItem={handleRemoveItem}
-            onClearCart={handleClearCart}
-            onCheckout={handleCheckoutClick}
-            onSaveOpenBill={handleSaveOpenBill}
-            isShiftOpen={!!activeShift}
-            isEditingOpenBill={!!editingBill}
-            editingBillInvoice={editingBill?.invoice_no}
-            onCancelEditOpenBill={() => {
-              setEditingBill(null);
-              setCart([]);
-            }}
-          />
-        </aside>
+        {/* Right Side: Order Cart Drawer (Hanya muncul di Desktop / Tablet Lebar >= 1024px) */}
+        {useDesktopSplitPane && (
+          <aside className="flex w-80 xl:w-96 flex-col shrink-0 h-full min-h-0">
+            <PosCartDrawer
+              items={cart}
+              customerName={customerName}
+              onCustomerNameChange={setCustomerName}
+              penanda={penanda}
+              onPenandaChange={setPenanda}
+              onUpdateQty={handleUpdateQty}
+              onUpdateNotes={handleUpdateNotes}
+              onToggleTemperature={handleToggleTemperature}
+              onRemoveItem={handleRemoveItem}
+              onClearCart={handleClearCart}
+              onCheckout={handleCheckoutClick}
+              onSaveOpenBill={handleSaveOpenBill}
+              isShiftOpen={!!activeShift}
+              isEditingOpenBill={!!editingBill}
+              editingBillInvoice={editingBill?.invoice_no}
+              onCancelEditOpenBill={() => {
+                setEditingBill(null);
+                setCart([]);
+              }}
+            />
+          </aside>
+        )}
 
       </main>
 
-      {/* Floating Checkout Bar for Portrait Smartphone (hidden when in landscape layout) */}
-      {!isLandscapeLayout && cart.length > 0 && (
-        <div className="md:hidden fixed bottom-3 left-3 right-3 z-30 animate-fadeIn">
+      {/* Floating Checkout Bar untuk HP & Layar Ringkas (Potret maupun Landscape) */}
+      {!useDesktopSplitPane && cart.length > 0 && (
+        <div className="fixed bottom-2.5 left-2.5 right-2.5 sm:left-4 sm:right-4 z-30 animate-fadeIn">
           <button
             onClick={() => setIsMobileCartOpen(true)}
-            className="w-full p-3 bg-gradient-to-r from-brand-dark via-emerald-800 to-emerald-950 text-white rounded-2xl shadow-2xl border border-emerald-500/40 flex items-center justify-between btn-tactile"
+            className="w-full max-w-2xl mx-auto p-2.5 sm:p-3 bg-gradient-to-r from-brand-dark via-emerald-800 to-emerald-950 text-white rounded-2xl shadow-2xl border border-emerald-500/40 flex items-center justify-between btn-tactile"
           >
             <div className="flex items-center space-x-2.5">
               <div className="w-9 h-9 rounded-xl bg-accent-gold text-white flex items-center justify-center font-extrabold text-sm shadow-sm">
@@ -1019,14 +1025,14 @@ export default function PosPage() {
         </div>
       )}
 
-      {/* Mobile Cart Drawer (Full-Height on right for Landscape, Bottom Sheet for Portrait) */}
-      {isMobileCartOpen && (
+      {/* Overlay Cart Sheet (Tengah rapi saat Portrait maupun Landscape) */}
+      {!useDesktopSplitPane && isMobileCartOpen && (
         <div 
-          className="md:hidden fixed inset-0 z-50 flex items-end sm:items-stretch sm:justify-end bg-slate-950/65 backdrop-blur-sm animate-fadeIn p-0 sm:p-2"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/65 backdrop-blur-sm animate-fadeIn p-0 sm:p-3"
           onClick={() => setIsMobileCartOpen(false)}
         >
           <div 
-            className="w-full max-w-md sm:max-w-lg h-[92vh] sm:h-full bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col min-h-0"
+            className="w-full max-w-md sm:max-w-xl h-[92dvh] sm:h-[92dvh] max-h-[760px] bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col min-h-0"
             onClick={(e) => e.stopPropagation()}
           >
             <PosCartDrawer

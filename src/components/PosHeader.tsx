@@ -227,17 +227,16 @@ export default function PosHeader({
 
             <div className="min-w-0">
               <div className="flex items-center space-x-1.5 sm:space-x-2">
-                <span className="font-extrabold text-slate-900 text-xs lg:text-base tracking-tight leading-none truncate">
-                  <span className="hidden lg:inline">SERABI BAWEL &amp; WEDANG GEPREK</span>
-                  <span className="lg:hidden">SERABI BAWEL</span>
+                <span className="hidden lg:inline font-extrabold text-slate-900 text-xs lg:text-base tracking-tight leading-none truncate">
+                  SERABI BAWEL &amp; WEDANG GEPREK
                 </span>
-                <div className="inline-flex items-center space-x-1 px-1.5 py-0.2 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[9px] sm:text-[10px] font-extrabold shrink-0">
+                <div className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold shrink-0">
                   <Lock className="w-2.5 h-2.5 text-emerald-600" />
                   <span>{currentCabang?.kode || 'CBG'}</span>
                   <span className="hidden xl:inline">• {currentCabang?.nama?.split('-')[1]?.trim() || currentCabang?.nama || 'Cabang'}</span>
                 </div>
               </div>
-              <div className="text-[10px] text-slate-500 font-medium mt-0.5 hidden md:block">
+              <div className="text-[10px] text-slate-500 font-medium mt-0.5 hidden lg:block">
                 Kasir Outlet • Cabang Resmi
               </div>
             </div>
@@ -309,7 +308,7 @@ export default function PosHeader({
                 }
               >
                 <RotateCw className="w-3 h-3" />
-                <span>{orientationMode === 'landscape' ? 'Potret' : 'Miringkan'}</span>
+                <span>{orientationMode === 'landscape' ? 'Potret' : 'Miring'}</span>
               </button>
             )}
 
