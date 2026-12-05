@@ -173,6 +173,105 @@ function freezeBrowserCacheIfNeeded(): void {
 }
 
 // In-Memory state initialization
+function collectActiveShiftIds(): Set<string> {
+  const activeIds = new Set<string>();
+  if (typeof window === 'undefined') return activeIds;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX)) {
+        const raw = localStorage.getItem(k);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as { id?: string; status?: string };
+        if (parsed?.id && parsed.status !== 'closed') {
+          activeIds.add(parsed.id);
+        }
+      }
+    }
+  } catch {}
+  return activeIds;
+}
+
+function pruneLocalTransactionsList(list: Transaksi[], maxClosedKeep = 400): Transaksi[] {
+  if (!Array.isArray(list) || list.length <= maxClosedKeep) return list;
+  const activeShiftIds = collectActiveShiftIds();
+  const sorted = [...list].sort(
+    (a, b) => new Date(b.waktu).getTime() - new Date(a.waktu).getTime()
+  );
+  const keptActive: Transaksi[] = [];
+  const closedCandidates: Transaksi[] = [];
+  for (const trx of sorted) {
+    if (trx.shift_id && activeShiftIds.has(trx.shift_id)) {
+      keptActive.push(trx);
+    } else {
+      closedCandidates.push(trx);
+    }
+  }
+  return [...keptActive, ...closedCandidates.slice(0, maxClosedKeep)].sort(
+    (a, b) => new Date(b.waktu).getTime() - new Date(a.waktu).getTime()
+  );
+}
+
+function compactStoredTransactionsForQuota(keepLimits: number[]): void {
+  if (typeof window === 'undefined') return;
+  const trxStorageKey = resolveStorageKey(STORAGE_KEYS.TRANSAKSI);
+  try {
+    const raw = localStorage.getItem(trxStorageKey);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return;
+    for (const limit of keepLimits) {
+      const pruned = pruneLocalTransactionsList(parsed, limit);
+      try {
+        localStorage.setItem(trxStorageKey, JSON.stringify(pruned));
+        return;
+      } catch {
+        // Continue tightening limit on persistent QuotaExceededError
+      }
+    }
+  } catch {}
+}
+
+function writeLocalWithQuotaRecovery<T>(key: string, val: T): void {
+  if (typeof window === 'undefined') return;
+  const resolvedKey = resolveStorageKey(key);
+  let payload: unknown = val;
+
+  // Jaga agar riwayat struk lokal (STORAGE_KEYS.TRANSAKSI) tidak pernah menembus kuota ~5MB browser:
+  // seluruh nota shift yang masih aktif selalu dipertahankan penuh, sedangkan nota shift lama yang
+  // sudah ditutup (omzet & HPP-nya sudah masuk rekap) otomatis dipangkas maksimal 400 struk terbaru.
+  if (key === STORAGE_KEYS.TRANSAKSI && Array.isArray(val) && val.length > 400) {
+    payload = pruneLocalTransactionsList(val as Transaksi[], 400);
+  }
+
+  try {
+    localStorage.setItem(resolvedKey, JSON.stringify(payload));
+  } catch (e) {
+    console.warn('localStorage penuh, menjalankan auto-bersih struk lama:', e);
+    if (key === STORAGE_KEYS.TRANSAKSI && Array.isArray(val)) {
+      for (const fallbackLimit of [200, 100, 30]) {
+        try {
+          const tightened = pruneLocalTransactionsList(val as Transaksi[], fallbackLimit);
+          localStorage.setItem(resolvedKey, JSON.stringify(tightened));
+          return;
+        } catch {}
+      }
+    } else {
+      compactStoredTransactionsForQuota([250, 100, 30]);
+      try {
+        localStorage.setItem(resolvedKey, JSON.stringify(payload));
+        return;
+      } catch {}
+    }
+    try {
+      localStorage.removeItem(PRESERVED_D1_BACKUP_KEY);
+      localStorage.setItem(resolvedKey, JSON.stringify(payload));
+    } catch (retryErr) {
+      console.warn('Gagal menyimpan cache ke localStorage setelah pemangkasan:', retryErr);
+    }
+  }
+}
+
 function loadLocal<T>(key: string, defaultVal: T): T {
   if (typeof window === 'undefined') return defaultVal;
   try {
@@ -184,23 +283,14 @@ function loadLocal<T>(key: string, defaultVal: T): T {
 }
 
 function saveLocalCache<T>(key: string, val: T): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(resolveStorageKey(key), JSON.stringify(val));
-  } catch (e) {
-    console.warn('Gagal menyimpan cache ke localStorage:', e);
-  }
+  writeLocalWithQuotaRecovery(key, val);
 }
 
 function saveLocal<T>(key: string, val: T): void {
   if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(resolveStorageKey(key), JSON.stringify(val));
-    // Trigger storage event for cross-tab synchronization
-    window.dispatchEvent(new Event('pak_agan_db_updated'));
-  } catch (e) {
-    console.warn('Gagal menyimpan ke localStorage:', e);
-  }
+  writeLocalWithQuotaRecovery(key, val);
+  // Trigger storage event for cross-tab synchronization
+  window.dispatchEvent(new Event('pak_agan_db_updated'));
 }
 
 async function withQueryTimeout<T>(promise: PromiseLike<T>, ms = 10000): Promise<T> {
