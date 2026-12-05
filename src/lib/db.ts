@@ -6061,6 +6061,394 @@ export class PosDatabase {
       },
     };
   }
+
+  // --------------------------------------------------------------------------
+  // EKSPOR & PULIHKAN CACHE BROWSER (ANTI-HILANG MENU, CABANG, KARYAWAN, GAJI)
+  // Bekerja 100% dari memori browser tanpa bergantung pada koneksi Supabase lama.
+  // --------------------------------------------------------------------------
+  exportLocalBrowserSnapshot(): {
+    counts: {
+      cabang: number;
+      menu: number;
+      karyawan: number;
+      absensi: number;
+      payroll: number;
+      expenses: number;
+      fixedCost: number;
+      tabungan: number;
+      shifts: number;
+      rekapHarian: number;
+    };
+    payload: {
+      version: string;
+      exportedAt: string;
+      cabang: Cabang[];
+      menu: MenuItem[];
+      karyawan: Karyawan[];
+      absensi: Absensi[];
+      payroll: Payroll[];
+      expenses: PengeluaranKasbon[];
+      fixedCost: PembayaranFixedCostBulanan[];
+      tabungan: TabunganKaryawanItem[];
+      shifts: Shift[];
+      rekapHarian: RekapPenjualanHarian[];
+    };
+  } {
+    const cabang = loadLocal<Cabang[]>(STORAGE_KEYS.CABANG, []);
+    const menu = loadLocal<MenuItem[]>(STORAGE_KEYS.MENU, []);
+    const karyawan = loadLocal<Karyawan[]>(STORAGE_KEYS.KARYAWAN, []);
+    const absensi = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, []);
+    const payroll = loadLocal<Payroll[]>(STORAGE_KEYS.PAYROLL, []);
+    const expenses = loadLocal<PengeluaranKasbon[]>(STORAGE_KEYS.EXPENSES, []);
+    const fixedCost = loadLocal<PembayaranFixedCostBulanan[]>(STORAGE_KEYS.FIXED_COST_PAYMENTS, []);
+    const tabungan = loadLocal<TabunganKaryawanItem[]>(STORAGE_KEYS.TABUNGAN_KARYAWAN, []);
+    const shifts = loadLocal<Shift[]>(STORAGE_KEYS.SHIFTS, []);
+    const rekapHarian = loadLocal<RekapPenjualanHarian[]>(STORAGE_KEYS.REKAP_HARIAN, []);
+
+    return {
+      counts: {
+        cabang: cabang.length,
+        menu: menu.length,
+        karyawan: karyawan.length,
+        absensi: absensi.length,
+        payroll: payroll.length,
+        expenses: expenses.length,
+        fixedCost: fixedCost.length,
+        tabungan: tabungan.length,
+        shifts: shifts.length,
+        rekapHarian: rekapHarian.length,
+      },
+      payload: {
+        version: 'pakagan-master-snapshot-v1',
+        exportedAt: new Date().toISOString(),
+        cabang,
+        menu,
+        karyawan,
+        absensi,
+        payroll,
+        expenses,
+        fixedCost,
+        tabungan,
+        shifts,
+        rekapHarian,
+      },
+    };
+  }
+
+  async restoreMasterSnapshotToSupabase(rawPayload: any): Promise<{
+    restoredCounts: Record<string, number>;
+    notes: string[];
+  }> {
+    if (!isSupabaseConfigured || !supabase) {
+      throw new Error('Supabase belum dikonfigurasi pada deployment ini.');
+    }
+
+    const payload = rawPayload?.payload || rawPayload || {};
+    const restoredCounts: Record<string, number> = {
+      cabang: 0,
+      menu: 0,
+      karyawan: 0,
+      fixedCost: 0,
+      absensi: 0,
+      payroll: 0,
+      expenses: 0,
+      rekapHarian: 0,
+    };
+    const notes: string[] = [];
+
+    // 1. Pulihkan Cabang (termasuk username/password kasir & beban bulanan)
+    const cabangItems: Cabang[] = Array.isArray(payload.cabang) ? payload.cabang : [];
+    if (cabangItems.length > 0) {
+      saveLocalCache(STORAGE_KEYS.CABANG, cabangItems);
+      const cabangRows = cabangItems.map((c, idx) => {
+        const serialized = serializeCustomFixedCosts(c.biaya_lain_items || parseCustomFixedCosts(c));
+        return {
+          id: getBranchUuid(c.id) || (isValidUuid(c.id) ? c.id : generateUUID()),
+          nomor: c.nomor || idx + 1,
+          kode: c.kode || `CBG-${String(c.nomor || idx + 1).padStart(2, '0')}`,
+          nama: c.nama,
+          alamat: c.alamat || '-',
+          kota: c.kota || 'Tangerang',
+          telepon: c.telepon || '-',
+          target_omzet_bulanan: c.target_omzet_bulanan ?? 35000000,
+          sewa_bulanan: c.sewa_bulanan ?? 3500000,
+          listrik_air_bulanan: c.listrik_air_bulanan ?? 650000,
+          iuran_kebersihan_bulanan: c.iuran_kebersihan_bulanan ?? 150000,
+          biaya_lain_bulanan: serialized.biaya_lain_bulanan,
+          keterangan_biaya_lain: serialized.keterangan_biaya_lain,
+          qris_merchant_name: c.qris_merchant_name || c.nama,
+          qris_image_url: c.qris_image_url || null,
+          is_active: c.is_active ?? true,
+          kasir_username: c.kasir_username || null,
+          kasir_pin: c.kasir_pin || null,
+          kasir_password_plain: c.kasir_password_plain || null,
+          is_kasir_locked: Boolean(c.is_kasir_locked),
+          pj_nama: c.pj_nama || null,
+          pj_telepon: c.pj_telepon || null,
+          struk_header: c.struk_header || null,
+          struk_footer: c.struk_footer || null,
+          struk_promo: c.struk_promo || null,
+        };
+      });
+      const { error } = await withQueryTimeout(
+        supabase.from('cabang').upsert(cabangRows, { onConflict: 'nomor' })
+      );
+      if (error) notes.push(`Cabang: ${error.message}`);
+      else restoredCounts.cabang = cabangRows.length;
+    }
+
+    // Ambil kategori yang tersedia di cloud agar FK kategori_id menu aman
+    let fallbackKatUuid: string | null = null;
+    try {
+      const { data: katRows } = await withQueryTimeout(
+        supabase.from('kategori_menu').select('id, nama').limit(20)
+      );
+      if (katRows && katRows.length > 0) {
+        fallbackKatUuid = katRows[0].id;
+      }
+    } catch {}
+
+    // 2. Pulihkan seluruh Katalog Menu (beserta VMETA variasi, Es/Panas, HPP)
+    const menuItems: MenuItem[] = Array.isArray(payload.menu) ? payload.menu : [];
+    if (menuItems.length > 0) {
+      saveLocalCache(STORAGE_KEYS.MENU, menuItems);
+      const menuRows = menuItems.map(m => {
+        const metaToSave = {
+          kategori_id: m.kategori_id,
+          has_variasi_harga: m.has_variasi_harga,
+          varian_nama_1: m.varian_nama_1,
+          varian_harga_1: m.varian_harga_1,
+          varian_hpp_1: m.varian_hpp_1,
+          varian_nama_2: m.varian_nama_2,
+          varian_harga_2: m.varian_harga_2,
+          varian_hpp_2: m.varian_hpp_2,
+          suhu_mode: m.suhu_mode,
+          harga_es: m.harga_es,
+          hpp_es: m.hpp_es,
+        };
+        const cleanDesk = (m.deskripsi || '').replace(/\s*\[\[VMETA:[\s\S]*?\]\]/g, '').trim();
+        const packedDeskripsi = cleanDesk
+          ? `${cleanDesk} [[VMETA:${JSON.stringify(metaToSave)}]]`
+          : `[[VMETA:${JSON.stringify(metaToSave)}]]`;
+        return {
+          id: getMenuUuid(m.id) || (isValidUuid(m.id) ? m.id : generateUUID()),
+          kategori_id: getKategoriUuid(m.kategori_id) || fallbackKatUuid,
+          kode: m.kode,
+          nama: m.nama,
+          deskripsi: packedDeskripsi,
+          harga: Number(m.harga || 0),
+          hpp: Number(m.hpp ?? 0),
+          gambar: m.gambar || null,
+          is_favorite: Boolean(m.is_favorite),
+          is_active: m.is_active !== false,
+          cabang_ids: m.cabang_ids || [],
+        };
+      });
+      for (let i = 0; i < menuRows.length; i += 50) {
+        const chunk = menuRows.slice(i, i + 50);
+        const { error } = await withQueryTimeout(
+          supabase.from('menu').upsert(chunk, { onConflict: 'kode' })
+        );
+        if (error) notes.push(`Menu batch ${i + 1}: ${error.message}`);
+        else restoredCounts.menu += chunk.length;
+      }
+    }
+
+    // 3. Pulihkan Karyawan (termasuk saldo tabungan, rekening, password)
+    const karItems: Karyawan[] = Array.isArray(payload.karyawan) ? payload.karyawan : [];
+    if (karItems.length > 0) {
+      saveLocalCache(STORAGE_KEYS.KARYAWAN, karItems);
+      const karRows = karItems.map(k => ({
+        id: getKaryawanUuid(k.id) || (isValidUuid(k.id) ? k.id : generateUUID()),
+        cabang_id: k.role === 'owner' ? CABANG_MAP_INFO[0].uuid : (getBranchUuid(k.cabang_id) || CABANG_MAP_INFO[0].uuid),
+        username: k.username || null,
+        nama: k.nama,
+        role: k.role || 'karyawan',
+        telepon: k.telepon || null,
+        pin_hash: k.pin_hash || DEFAULT_PIN_HASH,
+        password_plain: encodeKaryawanBankMarker(
+          k.password_plain || '1234',
+          k.bank_nama,
+          k.no_rekening,
+          k.atas_nama_rekening
+        ),
+        is_locked: Boolean(k.is_locked),
+        tipe_gaji: k.tipe_gaji || 'harian',
+        gaji_harian: Number(k.gaji_harian || 100000),
+        tunjangan_harian: Number(k.tunjangan_harian || 0),
+        tabungan_rutin_mingguan: Number(k.tabungan_rutin_mingguan || 0),
+        total_tabungan: Number(k.total_tabungan || 0),
+        gaji_pokok: Number(k.gaji_pokok || 2600000),
+        tunjangan: Number(k.tunjangan || 0),
+        plafon_kasbon: Number(k.plafon_kasbon || 1000000),
+        utang_nominal: Number(k.utang_nominal || 0),
+        bank_nama: k.bank_nama || null,
+        no_rekening: k.no_rekening || null,
+        atas_nama_rekening: k.atas_nama_rekening || null,
+        is_active: k.is_active !== false,
+      }));
+      const { error } = await withQueryTimeout(
+        supabase.from('karyawan').upsert(karRows, { onConflict: 'id' })
+      );
+      if (error) notes.push(`Karyawan: ${error.message}`);
+      else restoredCounts.karyawan = karRows.length;
+    }
+
+    // 4. Pulihkan Fixed Cost, Absensi, Payroll, Expenses & Rekap Harian bila ada
+    const fcItems: PembayaranFixedCostBulanan[] = Array.isArray(payload.fixedCost) ? payload.fixedCost : [];
+    if (fcItems.length > 0) {
+      saveLocalCache(STORAGE_KEYS.FIXED_COST_PAYMENTS, fcItems);
+      const fcRows = fcItems.filter(f => isValidUuid(f.id)).map(f => ({
+        id: f.id,
+        cabang_id: getBranchUuid(f.cabang_id) || CABANG_MAP_INFO[0].uuid,
+        periode_bulan: f.periode_bulan,
+        jenis_biaya: f.jenis_biaya,
+        nama_biaya: f.nama_biaya,
+        nominal: Number(f.nominal || 0),
+        status: f.status,
+        tanggal_bayar: f.tanggal_bayar || null,
+        metode_bayar: f.metode_bayar || null,
+        no_referensi: f.no_referensi || null,
+        catatan: f.catatan || null,
+        dibayar_oleh: f.dibayar_oleh || null,
+      }));
+      if (fcRows.length > 0) {
+        const { error } = await withQueryTimeout(
+          supabase.from('pembayaran_fixed_cost_bulanan').upsert(fcRows, { onConflict: 'id' })
+        );
+        if (error) notes.push(`Fixed Cost: ${error.message}`);
+        else restoredCounts.fixedCost = fcRows.length;
+      }
+    }
+
+    const absItems: Absensi[] = Array.isArray(payload.absensi) ? payload.absensi : [];
+    if (absItems.length > 0) {
+      saveLocalCache(STORAGE_KEYS.ABSENSI, absItems);
+      const absRows = absItems
+        .filter(a => isValidUuid(a.id))
+        .map(a => ({
+          id: a.id,
+          karyawan_id: getKaryawanUuid(a.karyawan_id) || a.karyawan_id,
+          karyawan_nama: a.karyawan_nama || null,
+          cabang_id: getBranchUuid(a.cabang_id) || CABANG_MAP_INFO[0].uuid,
+          cabang_nama: a.cabang_nama || null,
+          tanggal: a.tanggal,
+          jam_masuk: a.jam_masuk || '09:00',
+          jam_pulang: a.jam_pulang || null,
+          status: a.status,
+          upah_harian_terhitung: Number(a.upah_harian_terhitung || 0),
+          catatan: a.catatan || null,
+          recorded_by: a.recorded_by || 'Pulih Cadangan',
+          approval_status: a.approval_status || 'approved',
+        }))
+        .filter(r => isValidUuid(r.karyawan_id));
+      for (let i = 0; i < absRows.length; i += 100) {
+        const chunk = absRows.slice(i, i + 100);
+        const { error } = await withQueryTimeout(supabase.from('absensi').upsert(chunk, { onConflict: 'id' }));
+        if (error) notes.push(`Absensi: ${error.message}`);
+        else restoredCounts.absensi += chunk.length;
+      }
+    }
+
+    const payItems: Payroll[] = Array.isArray(payload.payroll) ? payload.payroll : [];
+    if (payItems.length > 0) {
+      saveLocalCache(STORAGE_KEYS.PAYROLL, payItems);
+      const payRows = payItems
+        .filter(p => isValidUuid(p.id))
+        .map(p => ({
+          id: p.id,
+          karyawan_id: getKaryawanUuid(p.karyawan_id) || p.karyawan_id,
+          cabang_id: getBranchUuid(p.cabang_id) || CABANG_MAP_INFO[0].uuid,
+          slip_no: p.slip_no,
+          periode_bulan: p.periode_bulan,
+          periode_tahun: p.periode_tahun,
+          tipe_gaji: p.tipe_gaji || 'harian',
+          total_kehadiran_hari: p.total_kehadiran_hari || 0,
+          upah_harian: Number(p.upah_harian || 0),
+          gaji_pokok: Number(p.gaji_pokok || 0),
+          tunjangan: Number(p.tunjangan || 0),
+          potongan_kasbon: Number(p.potongan_kasbon || 0),
+          potongan_tabungan: Number(p.potongan_tabungan || 0),
+          total_tabungan_snapshot: Number(p.total_tabungan_snapshot || 0),
+          gaji_bersih: Number(p.gaji_bersih || 0),
+          status: p.status || 'locked',
+          tanggal_kunci: p.tanggal_kunci || new Date().toISOString(),
+          karyawan_telepon: p.karyawan_telepon || null,
+          keterangan: p.keterangan || null,
+        }))
+        .filter(r => isValidUuid(r.karyawan_id));
+      if (payRows.length > 0) {
+        const { error } = await withQueryTimeout(supabase.from('payroll').upsert(payRows, { onConflict: 'id' }));
+        if (error) notes.push(`Payroll: ${error.message}`);
+        else restoredCounts.payroll = payRows.length;
+      }
+    }
+
+    const expItems: PengeluaranKasbon[] = Array.isArray(payload.expenses) ? payload.expenses : [];
+    if (expItems.length > 0) {
+      saveLocalCache(STORAGE_KEYS.EXPENSES, expItems);
+      const expRows = expItems
+        .filter(e => isValidUuid(e.id))
+        .map(e => {
+          const kId = getKaryawanUuid(e.karyawan_id);
+          return {
+            id: e.id,
+            cabang_id: getBranchUuid(e.cabang_id) || CABANG_MAP_INFO[0].uuid,
+            karyawan_id: isValidUuid(kId) ? kId : null,
+            pemohon_nama: e.pemohon_nama || 'Staf Cabang',
+            pemohon_telepon: e.pemohon_telepon || null,
+            jenis: e.jenis,
+            kategori_belanja: e.kategori_belanja || null,
+            keperluan: e.keperluan || '-',
+            nominal: Number(e.nominal || 0),
+            status: e.status || 'pending',
+            metode_pencairan: e.metode_pencairan || 'laci',
+            bukti_transfer_url: e.bukti_transfer_url || null,
+            is_settled: Boolean(e.is_settled),
+            tanggal: e.tanggal || new Date().toISOString(),
+            approved_by: e.approved_by || null,
+            approved_at: e.approved_at || null,
+          };
+        });
+      if (expRows.length > 0) {
+        const { error } = await withQueryTimeout(
+          supabase.from('pengeluaran_kasbon').upsert(expRows, { onConflict: 'id' })
+        );
+        if (error) notes.push(`Belanja/Kasbon: ${error.message}`);
+        else restoredCounts.expenses = expRows.length;
+      }
+    }
+
+    const rekapItems: RekapPenjualanHarian[] = Array.isArray(payload.rekapHarian) ? payload.rekapHarian : [];
+    if (rekapItems.length > 0) {
+      saveLocalCache(STORAGE_KEYS.REKAP_HARIAN, rekapItems);
+      const rRows = rekapItems.map(r => ({
+        tanggal: r.tanggal,
+        cabang_id: getBranchUuid(r.cabang_id) || r.cabang_id,
+        jumlah_nota: Number(r.jumlah_nota || 0),
+        omzet_kotor: Number(r.omzet_kotor || 0),
+        total_hpp: Number(r.total_hpp || 0),
+        tunai_masuk: Number(r.tunai_masuk || 0),
+        qris_masuk: Number(r.qris_masuk || 0),
+        transfer_masuk: Number(r.transfer_masuk || 0),
+        shopeefood_masuk: Number(r.shopeefood_masuk || 0),
+        gofood_masuk: Number(r.gofood_masuk || 0),
+        grabfood_masuk: Number(r.grabfood_masuk || 0),
+        kerugian_batal: Number(r.kerugian_batal || 0),
+        sumber: r.sumber || 'live_snapshot',
+      }));
+      const { error } = await withQueryTimeout(
+        supabase.from('rekap_penjualan_harian').upsert(rRows, { onConflict: 'tanggal,cabang_id' })
+      );
+      if (!error) restoredCounts.rekapHarian = rRows.length;
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('pak_agan_db_updated'));
+    }
+
+    return { restoredCounts, notes };
+  }
 }
 
 export const db = new PosDatabase();

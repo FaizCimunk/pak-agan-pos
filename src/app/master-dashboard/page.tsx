@@ -35,7 +35,8 @@ import {
   Copy,
   Check,
   Trash2,
-  Shield
+  Shield,
+  Upload
 } from 'lucide-react';
 import { db, isBranchMatch } from '@/lib/db';
 import { Cabang, Karyawan, DatabaseHealthStats } from '@/lib/types';
@@ -76,6 +77,8 @@ export default function MasterDashboardPage() {
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
   const [showSqlAutoPanel, setShowSqlAutoPanel] = useState<boolean>(false);
   const [copiedSql, setCopiedSql] = useState<boolean>(false);
+  const [localSnapshotCounts, setLocalSnapshotCounts] = useState<ReturnType<typeof db.exportLocalBrowserSnapshot>['counts'] | null>(null);
+  const restoreFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Security Audit Logs
   const [auditLogs, setAuditLogs] = useState<{
@@ -129,6 +132,9 @@ export default function MasterDashboardPage() {
   const loadInitialData = async () => {
     try {
       setLoadingHealth(true);
+      if (typeof window !== 'undefined') {
+        setLocalSnapshotCounts(db.exportLocalBrowserSnapshot().counts);
+      }
       const [karyawans, cabangs, healthStats] = await Promise.all([
         db.getAllKaryawan(),
         db.getAllCabang(),
@@ -214,6 +220,59 @@ export default function MasterDashboardPage() {
       }
     } catch (err: any) {
       setArchiveNotice(`Gagal memproses arsip struk: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setArchivingAction(false);
+    }
+  };
+
+  const handleExportBrowserSnapshot = () => {
+    try {
+      const snap = db.exportLocalBrowserSnapshot();
+      setLocalSnapshotCounts(snap.counts);
+      const blob = new Blob([JSON.stringify(snap.payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `cadangan-master-pakagan-${toWibDateString(new Date()) || 'backup'}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setArchiveNotice(
+        `Cadangan memori browser berhasil diunduh! Isi: ${snap.counts.menu} Menu, ${snap.counts.cabang} Cabang, ${snap.counts.karyawan} Karyawan, ${snap.counts.payroll} Gaji, ${snap.counts.absensi} Absensi, ${snap.counts.expenses} Belanja/Kasbon.`
+      );
+    } catch (err: any) {
+      setArchiveNotice(`Gagal mengekspor memori browser: ${err?.message || 'Error'}`);
+    }
+  };
+
+  const handleRestoreSnapshotFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const ok = window.confirm(
+      `PULIHKAN DATA MASTER DARI "${file.name}" KE SUPABASE AKTIF?\n\n` +
+      'Data Cabang, Menu, Karyawan, Fixed Cost, Absensi, Payroll, & Pengeluaran di file ini akan di-upsert ke database Supabase yang sedang terhubung.'
+    );
+    if (!ok) return;
+
+    setArchivingAction(true);
+    setArchiveNotice(null);
+    try {
+      const text = await file.text();
+      const json = JSON.parse(text);
+      const res = await db.restoreMasterSnapshotToSupabase(json);
+      await loadInitialData();
+      const summary = Object.entries(res.restoredCounts)
+        .filter(([, val]) => val > 0)
+        .map(([k, val]) => `${k}: ${val}`)
+        .join(', ');
+      setArchiveNotice(
+        `Pemulihan selesai (${summary || '0 baris baru'}).${res.notes.length > 0 ? ' Catatan: ' + res.notes.join(' | ') : ''}`
+      );
+    } catch (err: any) {
+      setArchiveNotice(`Gagal memulihkan file cadangan: ${err?.message || 'Error'}`);
     } finally {
       setArchivingAction(false);
     }
@@ -940,6 +999,54 @@ SELECT cron.schedule('pakagan-auto-archive-90d', '0 21 * * 6', $$SELECT archive_
               </pre>
             </div>
           )}
+
+          {/* CADANGAN MEMORI BROWSER & PULIHKAN KE SERVER SUPABASE BARU (TANPA BUTUH SUPABASE LAMA) */}
+          <div className="p-4 rounded-2xl bg-slate-950/90 border border-indigo-500/35 space-y-3 font-mono">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs sm:text-sm font-black text-indigo-300 flex items-center gap-2">
+                  <HardDrive className="w-4 h-4 shrink-0" />
+                  <span>Ekspor Memori Browser &amp; Pindah Server Gratis Baru (Anti-Hilang Menu)</span>
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Membaca langsung salinan data di browser laptop ini (bekerja walau Supabase lama terkunci) untuk diamankan ke file JSON atau diunggah ke project Supabase Free baru.
+                </p>
+              </div>
+              {localSnapshotCounts && (
+                <span className="px-2.5 py-1 rounded-lg bg-indigo-500/10 border border-indigo-500/30 text-[10px] text-indigo-200 shrink-0">
+                  Cache Browser: {localSnapshotCounts.menu} Menu &bull; {localSnapshotCounts.cabang} Cabang &bull; {localSnapshotCounts.karyawan} Staf
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleExportBrowserSnapshot}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Ekspor Memori Browser (.JSON)</span>
+              </button>
+
+              <input
+                ref={restoreFileInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleRestoreSnapshotFile}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => restoreFileInputRef.current?.click()}
+                disabled={archivingAction}
+                className="px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 text-emerald-300 border border-emerald-500/40 font-bold text-xs inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Pulihkan File JSON ke Supabase Aktif</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* 5. TABEL KREDENSIAL KASIR 10 CABANG */}
