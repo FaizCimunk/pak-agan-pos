@@ -136,10 +136,6 @@ export default function BukuTabunganModal({
       setErrorMsg('Nominal pencairan harus lebih dari Rp 0');
       return;
     }
-    if (tarikNominal > saldo && saldo > 0) {
-      setErrorMsg(`Saldo tidak mencukupi! Saldo saat ini: ${formatRupiah(saldo)}`);
-      return;
-    }
 
     setLoading(true);
     setErrorMsg('');
@@ -447,28 +443,28 @@ export default function BukuTabunganModal({
             </div>
           </div>
 
-          {/* 3 Indikator Keuangan (Masuk, Keluar, Sisa) */}
+          {/* 3 Indikator Keuangan (Kredit Masuk, Debit Keluar, Sisa) */}
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
               <span className="text-[9px] font-extrabold uppercase text-emerald-800 block flex items-center justify-center gap-1">
                 <TrendingUp className="w-3 h-3 text-emerald-600" />
-                <span>Total Masuk (+)</span>
+                <span>Total Kredit (+)</span>
               </span>
               <div className="text-xs font-mono font-black text-emerald-900 mt-0.5">
                 {formatRupiah(totalMasuk)}
               </div>
-              <span className="text-[8.5px] text-emerald-700 block">Upah Hadir ACC</span>
+              <span className="text-[8.5px] text-emerald-700 block">Upah Hadir &amp; Tambah</span>
             </div>
 
             <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
               <span className="text-[9px] font-extrabold uppercase text-rose-800 block flex items-center justify-center gap-1">
                 <TrendingDown className="w-3 h-3 text-rose-600" />
-                <span>Total Keluar (-)</span>
+                <span>Total Debit (-)</span>
               </span>
               <div className="text-xs font-mono font-black text-rose-900 mt-0.5">
                 -{formatRupiah(totalKeluar)}
               </div>
-              <span className="text-[8.5px] text-rose-700 block">Kasbon &amp; Tarik Gaji</span>
+              <span className="text-[8.5px] text-rose-700 block">Tarik Gaji &amp; Bon/Potong</span>
             </div>
 
             <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-200">
@@ -478,7 +474,7 @@ export default function BukuTabunganModal({
               <div className={`text-xs font-mono font-black mt-0.5 ${saldo < 0 ? 'text-rose-700' : saldo > 0 ? 'text-emerald-800' : 'text-slate-700'}`}>
                 {saldo < 0 ? `-${formatRupiah(Math.abs(saldo))}` : formatRupiah(saldo)}
               </div>
-              <span className="text-[8.5px] text-slate-500 block">Masuk - Keluar</span>
+              <span className="text-[8.5px] text-slate-500 block">Kredit - Debit</span>
             </div>
           </div>
 
@@ -664,7 +660,7 @@ export default function BukuTabunganModal({
                       : 'text-slate-600 hover:bg-slate-50'
                   }`}
                 >
-                  <span>+ Upah Masuk</span>
+                  <span>+ Kredit Masuk</span>
                 </button>
                 <button
                   type="button"
@@ -675,7 +671,7 @@ export default function BukuTabunganModal({
                       : 'text-slate-600 hover:bg-slate-50'
                   }`}
                 >
-                  <span>- Kasbon Staf</span>
+                  <span>- Debit / Bon</span>
                 </button>
                 <button
                   type="button"
@@ -693,15 +689,15 @@ export default function BukuTabunganModal({
                 </button>
               </div>
 
-              {/* Mode 1: Tambah Upah Masuk */}
+              {/* Mode 1: Tambah Kredit Masuk */}
               {adjustType === 'tambah_upah' && (
                 <div className="space-y-3">
                   <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-[10.5px] text-emerald-900 leading-snug">
-                    💡 <strong>Tambah Upah:</strong> Menambahkan nominal ke saldo dompet (misal: gaji presensi yang belum terhitung, bonus, atau lembur).
+                    💡 <strong>Tambah Kredit (+ Masuk):</strong> Menambah saldo gaji staf (misalnya perbaikan kurang bayar, upah belum terhitung, bonus, atau lembur). Jika saldo sebelumnya minus, otomatis menutup minus terlebih dahulu.
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div className="space-y-1">
-                      <label className="font-bold text-slate-700 text-xs block">Nominal Uang Masuk (Rp):</label>
+                      <label className="font-bold text-slate-700 text-xs block">Nominal Kredit Masuk (Rp):</label>
                       <input
                         type="text"
                         value={adjustNominal === 0 ? '' : formatNominal(adjustNominal)}
@@ -712,13 +708,13 @@ export default function BukuTabunganModal({
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="font-bold text-slate-700 text-xs block">Kategori Upah:</label>
+                      <label className="font-bold text-slate-700 text-xs block">Kategori Kredit:</label>
                       <select
                         value={adjustKategori}
                         onChange={(e) => setAdjustKategori(e.target.value)}
                         className="w-full px-3 py-2 bg-white rounded-xl border border-slate-300 font-bold text-xs text-slate-800 focus:outline-none focus:border-emerald-600"
                       >
-                        <option value="upah_hadir">Upah Hadir Presensi</option>
+                        <option value="upah_hadir">Upah Hadir / Perbaikan Gaji</option>
                         <option value="bonus">Bonus / Insentif Omzet</option>
                         <option value="lembur">Uang Lembur Toko</option>
                         <option value="koreksi">Koreksi Tambah Saldo</option>
@@ -731,75 +727,80 @@ export default function BukuTabunganModal({
                       type="text"
                       value={adjustKeterangan}
                       onChange={(e) => setAdjustKeterangan(e.target.value)}
-                      placeholder="Contoh: Masukkan kembali upah kemarin (salah reset)"
+                      placeholder="Contoh: Tambah kurang bayar gaji setelah perbaikan"
                       className="w-full px-3 py-2 bg-white rounded-xl border border-slate-300 font-medium text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
                 </div>
               )}
 
-              {/* Mode 2: Tambah Kasbon / Potongan */}
+              {/* Mode 2: Debit / Bon / Potongan (Unlimited Boleh Minus) */}
               {adjustType === 'tambah_kasbon' && (
                 <div className="space-y-3">
                   <div className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-200/80 text-[10.5px] text-rose-900 leading-snug">
-                    ⚠️ <strong>Catat Kasbon / Potongan:</strong> Mengurangi saldo dompet (atau menambah minus utang staf jika saldo kurang).
+                    ⚠️ <strong>Catat Debit (- Keluar / Unlimited):</strong> Mengurangi saldo staf. Jika pengambilan/bon melebihi saldo, saldo otomatis tercatat <strong>minus (-Rp)</strong> dan lunas bertahap saat absensi masuk di-ACC.
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div className="space-y-1">
-                      <label className="font-bold text-slate-700 text-xs block">Nominal Kasbon / Potongan (Rp):</label>
+                      <label className="font-bold text-slate-700 text-xs block">Nominal Debit Keluar (Rp):</label>
                       <input
                         type="text"
                         value={adjustNominal === 0 ? '' : formatNominal(adjustNominal)}
                         onChange={(e) => setAdjustNominal(parseNominal(e.target.value))}
-                        placeholder="Contoh: 20.000"
+                        placeholder="Contoh: 50.000"
                         className="w-full px-3 py-2 bg-white rounded-xl border border-slate-300 font-mono font-black text-sm text-rose-700 focus:outline-none focus:border-rose-600"
                         required
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="font-bold text-slate-700 text-xs block">Kategori Potongan:</label>
+                      <label className="font-bold text-slate-700 text-xs block">Kategori Debit:</label>
                       <select
                         value={adjustKategori}
                         onChange={(e) => setAdjustKategori(e.target.value)}
                         className="w-full px-3 py-2 bg-white rounded-xl border border-slate-300 font-bold text-xs text-slate-800 focus:outline-none focus:border-rose-600"
                       >
-                        <option value="kasbon">Kasbon Staf</option>
+                        <option value="kasbon">Ambil Gaji Duluan / Bon (Unlimited)</option>
                         <option value="denda">Denda / Penggantian Selisih</option>
-                        <option value="potongan_lain">Potongan Lainnya</option>
+                        <option value="potongan_lain">Potongan / Koreksi Keluar</option>
                       </select>
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <label className="font-bold text-slate-700 text-xs block">Keterangan / Keperluan Kasbon:</label>
+                    <label className="font-bold text-slate-700 text-xs block">Keterangan / Alasan Debit:</label>
                     <input
                       type="text"
                       value={adjustKeterangan}
                       onChange={(e) => setAdjustKeterangan(e.target.value)}
-                      placeholder="Contoh: Pinjaman kasbon tunai dari laci kasir"
+                      placeholder="Contoh: Ambil uang duluan / kelebihan transfer kemarin"
                       className="w-full px-3 py-2 bg-white rounded-xl border border-slate-300 font-medium text-xs text-slate-900 focus:outline-none focus:border-rose-600"
                     />
                   </div>
                 </div>
               )}
 
-              {/* Mode 3: Atur Saldo Langsung (Koreksi Cepat Jika Salah Reset) */}
+              {/* Mode 3: Atur Saldo Langsung (Boleh Positif, 0, atau Minus) */}
               {adjustType === 'set_saldo' && (
                 <div className="space-y-3">
                   <div className="p-2.5 rounded-xl bg-amber-100/70 border border-amber-300/80 text-[10.5px] text-amber-950 leading-snug">
-                    🎯 <strong>Koreksi Saldo Langsung:</strong> Ketikkan angka saldo akhir yang diinginkan. Sistem otomatis menghitung selisih dari saldo saat ini (<strong>{formatRupiah(saldo)}</strong>) sehingga saldo dompet staf langsung berubah pas sesuai yang Anda ketik.
+                    🎯 <strong>Atur Saldo Pas (Boleh Minus):</strong> Ketik target saldo akhir staf (pakai tanda <code className="font-mono font-bold">-</code> jika minus). Sistem otomatis mencatat selisih Kredit/Debit dari saldo sekarang (<strong>{saldo < 0 ? `-${formatRupiah(Math.abs(saldo))}` : formatRupiah(saldo)}</strong>).
                   </div>
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
                       <label className="font-bold text-slate-700">Target Saldo Akhir Staf (Rp):</label>
                       <span className="text-[10px] text-slate-500 font-mono">
-                        Saldo Saat Ini: {formatRupiah(saldo)}
+                        Saldo Saat Ini: {saldo < 0 ? `-${formatRupiah(Math.abs(saldo))}` : formatRupiah(saldo)}
                       </span>
                     </div>
                     <input
                       type="text"
-                      value={adjustTargetSaldo === 0 ? '' : formatNominal(adjustTargetSaldo)}
-                      onChange={(e) => setAdjustTargetSaldo(parseNominal(e.target.value))}
-                      placeholder="Contoh: 35.000"
+                      value={adjustTargetSaldo === 0 ? '' : (adjustTargetSaldo < 0 ? `-${formatNominal(Math.abs(adjustTargetSaldo))}` : formatNominal(adjustTargetSaldo))}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        const isNeg = raw.startsWith('-');
+                        const absVal = parseNominal(raw);
+                        setAdjustTargetSaldo(isNeg ? -absVal : absVal);
+                      }}
+                      placeholder="Contoh: 130.000 atau -50.000"
                       className="w-full px-3 py-2 bg-white rounded-xl border border-slate-300 font-mono font-black text-sm text-slate-900 focus:outline-none focus:border-amber-600"
                       required
                     />
@@ -853,9 +854,9 @@ export default function BukuTabunganModal({
                   {loading
                     ? 'Menyimpan...'
                     : adjustType === 'tambah_upah'
-                      ? '+ Masukkan Upah ke Dompet'
+                      ? '+ Simpan Kredit Masuk'
                       : adjustType === 'tambah_kasbon'
-                        ? '- Potong Kasbon dari Dompet'
+                        ? '- Simpan Debit Keluar'
                         : '💾 Simpan Target Saldo'}
                 </button>
               </div>

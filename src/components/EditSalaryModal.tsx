@@ -18,23 +18,19 @@ export default function EditSalaryModal({
   onSuccess,
 }: EditSalaryModalProps) {
   const [gajiHarian, setGajiHarian] = useState<number>(karyawan.gaji_harian || 100000);
-  const [gajiMingguan, setGajiMingguan] = useState<number>((karyawan.gaji_harian || 100000) * 6);
+  const [gajiMingguan, setGajiMingguan] = useState<number>((karyawan.gaji_harian || 100000) * 7);
   const [bankNama, setBankNama] = useState<string>(karyawan.bank_nama || '');
   const [noRekening, setNoRekening] = useState<string>(karyawan.no_rekening || '');
   const [atasNamaRek, setAtasNamaRek] = useState<string>(karyawan.atas_nama_rekening || karyawan.nama || '');
   const [telepon, setTelepon] = useState<string>(karyawan.telepon || '');
   const [loading, setLoading] = useState<boolean>(false);
 
-  // Estimasi Gaji Standar (6 & 7 Hari Kerja)
-  const estimasiKotor6Hari = 6 * gajiHarian;
-  const estimasiKotor7Hari = 7 * gajiHarian;
-
   const handleSave = async () => {
     setLoading(true);
     try {
       await db.updateKaryawanSalary(karyawan.id, {
         tipe_gaji: 'harian',
-        gaji_pokok: 6 * gajiHarian,
+        gaji_pokok: 7 * gajiHarian,
         gaji_harian: gajiHarian,
         tabungan_rutin_mingguan: 0,
         tunjangan_harian: 0,
@@ -88,10 +84,10 @@ export default function EditSalaryModal({
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-600 animate-pulse shrink-0" />
               <div>
                 <span className="text-xs font-black text-emerald-950 block">
-                  Upah Berdasarkan Kehadiran Harian
+                  Upah Berdasarkan Kehadiran Harian (× 7 Hari Konsisten)
                 </span>
                 <span className="text-[10.5px] text-emerald-800 font-medium">
-                  Jika saat transfer masih ada sisa gaji, otomatis masuk ke Saldo Simpanan staf (seperti rekening bank).
+                  Tarif baru otomatis berlaku untuk ACC presensi berikutnya. Untuk menambah/koreksi saldo yang sudah masuk sebelumnya, buka <strong>Buku Dompet → Input &amp; Edit Saldo</strong>.
                 </span>
               </div>
             </div>

@@ -698,9 +698,15 @@ export default function AdminDashboardPage() {
         const unsettled: PengeluaranKasbon[] = [];
         const totalKasbon = 0;
 
-        // Cari riwayat pencairan gaji terakhir staf ini (jika ada)
+        // Cari riwayat Kunci Periode penuh terakhir staf ini (tidak memotong hitungan hadir jika baru Tarik/Bon sebagian)
         const lastPaid = payrollList
-          .filter(p => p.karyawan_id === kar.id && p.status === 'paid' && p.tanggal_kunci)
+          .filter(
+            p =>
+              p.karyawan_id === kar.id &&
+              p.status === 'paid' &&
+              p.tanggal_kunci &&
+              (p.keterangan || '').includes('Kunci Periode')
+          )
           .sort((a, b) => (b.tanggal_kunci || '').localeCompare(a.tanggal_kunci || ''))[0];
         const lastPaidDate = lastPaid?.tanggal_kunci ? lastPaid.tanggal_kunci.slice(0, 10) : '';
 
@@ -777,13 +783,14 @@ export default function AdminDashboardPage() {
 
   const handleLockPayroll = async () => {
     const confirmLock = confirm(
-      `Apakah Anda yakin ingin MENGUNCI GAJI periode (${payrollDateLabel})?\n\n` +
-      `Slip gaji resmi untuk periode ini akan diterbitkan.`
+      `Apakah Anda yakin ingin MENGUNCI & MENERBITKAN SLIP GAJI periode (${payrollDateLabel})?\n\n` +
+      `• Upah periode ini yang masih positif di dompet akan otomatis tercatat dicairkan (Debit) & masuk arsip Slip Gaji resmi.\n` +
+      `• Jika ingin mencairkan per orang atau bon bebas (unlimited), gunakan tombol "Tarik / Bon" di baris masing-masing staf.`
     );
     if (!confirmLock) return;
 
     await db.lockPayroll(calculatedPayrollDrafts);
-    alert(`Gaji periode (${payrollDateLabel}) berhasil dikunci dan slip resmi diterbitkan!`);
+    alert(`Gaji periode (${payrollDateLabel}) berhasil dikunci, dompet disinkronkan, & slip resmi diterbitkan!`);
     await refreshAllData();
   };
 
@@ -3938,40 +3945,40 @@ export default function AdminDashboardPage() {
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
               <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 shadow-2xs">
                 <span className="text-[10px] font-extrabold text-emerald-800 uppercase tracking-wider block">
-                  Total Saldo Siap Ditransfer
+                  Saldo Dompet Positif (Siap Transfer)
                 </span>
                 <div className="text-xl font-mono font-black text-emerald-950 mt-1 tabular-nums">
                   {formatRupiah(calculatedPayrollDrafts.reduce((sum, d) => sum + Math.max(0, d.total_tabungan_snapshot || 0), 0))}
                 </div>
                 <span className="text-[10px] text-emerald-700 font-bold mt-0.5 block">
-                  Hak upah siap dicairkan ({payrollDateLabel})
+                  Kredit - Debit semua staf (Akumulasi berjalan)
                 </span>
               </div>
 
               <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 shadow-2xs">
                 <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-wider block">
-                  Total Gaji Hadir (ACC)
+                  Total Kredit Upah Hadir (ACC)
                 </span>
                 <div className="text-xl font-mono font-black text-slate-900 mt-1 tabular-nums">
                   {formatRupiah(calculatedPayrollDrafts.reduce((sum, d) => sum + d.gaji_pokok, 0))}
                 </div>
                 <span className="text-[10px] text-slate-500 font-medium mt-0.5 block">
-                  Akumulasi {calculatedPayrollDrafts.reduce((sum, d) => sum + (d.total_kehadiran_hari || 0), 0)} hari hadir ter-ACC
+                  {calculatedPayrollDrafts.reduce((sum, d) => sum + (d.total_kehadiran_hari || 0), 0)} hari ({payrollDateLabel})
                 </span>
               </div>
 
               <div className="p-3.5 rounded-2xl bg-rose-50/70 border border-rose-200 shadow-2xs">
                 <span className="text-[10px] font-extrabold text-rose-800 uppercase tracking-wider block">
-                  Kasbon / Utang Minus Staf
+                  Saldo Minus / Bon Staf (Debit)
                 </span>
                 <div className="text-xl font-mono font-black text-rose-900 mt-1 tabular-nums">
                   -{formatRupiah(calculatedPayrollDrafts.reduce((sum, d) => {
                     const s = d.total_tabungan_snapshot || 0;
-                    return sum + (s < 0 ? Math.abs(s) : d.potongan_kasbon);
+                    return sum + (s < 0 ? Math.abs(s) : 0);
                   }, 0))}
                 </div>
                 <span className="text-[10px] text-rose-700 font-bold mt-0.5 block">
-                  Otomatis terpotong saat absensi di-ACC
+                  Otomatis lunas/berkurang saat absensi di-ACC
                 </span>
               </div>
 
@@ -3983,7 +3990,7 @@ export default function AdminDashboardPage() {
                   {calculatedPayrollDrafts.length} Staf Terdaftar
                 </div>
                 <span className="text-[10px] text-amber-900 font-bold mt-0.5 block">
-                  Sistem Dompet Real-Time (Masuk - Keluar)
+                  Sistem Kredit (+) vs Debit (-) • Unlimited
                 </span>
               </div>
             </div>
@@ -3995,8 +4002,8 @@ export default function AdminDashboardPage() {
                     <th className="py-3 px-4">Nama Staf &amp; Rekening</th>
                     <th className="py-3 px-4">Hadir</th>
                     <th className="py-3 px-4 text-right">Upah / Hari</th>
-                    <th className="py-3 px-4 text-right">Gaji Kotor Hadir</th>
-                    <th className="py-3 px-4 text-right text-rose-600">Kasbon / Debit</th>
+                    <th className="py-3 px-4 text-right">Kredit Hadir (+)</th>
+                    <th className="py-3 px-4 text-right text-rose-600">Minus / Debit (-)</th>
                     <th className="py-3 px-4 text-right font-extrabold text-brand-dark">Saldo Dompet Real-Time</th>
                     <th className="py-3 px-4 text-center">Buku Rekening</th>
                     <th className="py-3 px-4 text-center">Aksi &amp; Transfer</th>
@@ -4066,10 +4073,10 @@ export default function AdminDashboardPage() {
                         {formatRupiah(draft.gaji_pokok)}
                       </td>
                       <td className="py-3 px-4 text-right font-mono font-bold text-rose-600 tabular-nums whitespace-nowrap">
-                        <div>-{formatRupiah(draft.potongan_kasbon)}</div>
-                        {draft.potongan_kasbon > 0 ? (
-                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[9px] font-black border border-emerald-200">
-                            ✓ Auto-Potong
+                        <div>-{formatRupiah(isMinus ? Math.abs(saldoDompet) : 0)}</div>
+                        {isMinus ? (
+                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 text-[9px] font-black border border-rose-200">
+                            ⏳ Potong ACC
                           </span>
                         ) : (
                           <span className="text-[9px] text-slate-400 font-medium">Nihil</span>
@@ -4090,7 +4097,7 @@ export default function AdminDashboardPage() {
                               ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                               : 'bg-slate-100 text-slate-600 border border-slate-200'
                         }`}>
-                          {isMinus ? '⚠️ Utang Minus' : saldoDompet > 0 ? '✓ Siap Tarik' : 'Lunas (Rp 0)'}
+                          {isMinus ? '⚠️ Minus / Bon' : saldoDompet > 0 ? '✓ Siap Transfer' : 'Lunas (Rp 0)'}
                         </span>
                         {!isMinus && saldoDompet === 0 && kar?.last_reset_at && (
                           <span className="text-[8.5px] text-slate-400 block mt-0.5" title={`Direset oleh ${kar.last_reset_by || 'Owner'}`}>
@@ -4105,7 +4112,7 @@ export default function AdminDashboardPage() {
                           type="button"
                           onClick={() => kar && setSelectedKaryawanForTabungan(kar)}
                           className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-extrabold transition cursor-pointer shadow-2xs"
-                          title="Buka buku rekening dompet masuk & keluar staf"
+                          title="Buka buku dompet: + Kredit Masuk, - Debit/Bon, atau Atur Saldo"
                         >
                           <Wallet className="w-3.5 h-3.5 text-amber-400" />
                           <span>Buku Dompet</span>
@@ -4114,30 +4121,19 @@ export default function AdminDashboardPage() {
 
                       <td className="py-3 px-4 text-center">
                         <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-[260px] mx-auto">
-                          {saldoDompet > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => setSelectedPayrollForPayout(draft)}
-                              className="inline-flex items-center gap-1 px-3 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-full text-xs font-black transition shadow-xs btn-tactile cursor-pointer"
-                              title="Tarik lunas saldo jadi Rp 0 atau transfer sebagian"
-                            >
-                              <span>💸</span>
-                              <span>Tarik Gaji</span>
-                            </button>
-                          ) : isMinus ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 text-rose-700 border border-rose-200 rounded-full text-[10.5px] font-extrabold">
-                              Menunggu Upah ACC
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setSelectedPayrollForPayout(draft)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-full text-xs font-bold transition cursor-pointer"
-                            >
-                              <span>💸</span>
-                              <span>Pencairan</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPayrollForPayout(draft)}
+                            className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black transition shadow-xs btn-tactile cursor-pointer ${
+                              saldoDompet > 0
+                                ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                                : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                            }`}
+                            title="Transfer gaji penuh/sebagian atau catat bon unlimited (boleh minus)"
+                          >
+                            <span>💸</span>
+                            <span>{saldoDompet > 0 ? 'Tarik Gaji' : 'Tarik / Bon'}</span>
+                          </button>
 
                           <button
                             type="button"

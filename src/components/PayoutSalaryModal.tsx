@@ -189,10 +189,10 @@ export default function PayoutSalaryModal({
             </div>
             <p className="text-[10.5px] mt-1 opacity-90">
               {saldoDompet > 0
-                ? 'Otomatis dihitung dari akumulasi absensi approved dikurangi kasbon yang sudah diambil.'
+                ? 'Otomatis dihitung dari akumulasi Kredit (Masuk) dikurangi Debit (Keluar / Tarik / Bon). Boleh tarik melebihi saldo (unlimited / minus).'
                 : saldoDompet < 0
-                  ? 'Staf memiliki utang/kasbon berjalan. Upah absensi berikutnya akan otomatis memotong minus ini.'
-                  : 'Seluruh gaji telah ditarik lunas sebelumnya.'}
+                  ? 'Staf sedang memiliki saldo minus (bon / kelebihan ambil). Upah absensi berikutnya yang di-ACC otomatis memotong minus ini.'
+                  : 'Saldo saat ini Rp 0. Boss tetap bisa mencairkan / memberi bon (unlimited) dan saldo otomatis tercatat minus.'}
             </p>
           </div>
 
@@ -299,6 +299,13 @@ export default function PayoutSalaryModal({
               <div className="text-[10.5px] text-emerald-800 font-bold bg-emerald-100/70 p-2 rounded-xl border border-emerald-200 flex items-center space-x-1.5 mt-1">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>Seluruh hak gaji dicairkan penuh, saldo dompet menjadi Rp 0.</span>
+              </div>
+            )}
+
+            {saldoAkhirPreview < 0 && payoutAmount > 0 && (
+              <div className="text-[10.5px] text-rose-800 font-bold bg-rose-100/80 p-2 rounded-xl border border-rose-200 flex items-center space-x-1.5 mt-1">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>Mode Unlimited: Saldo staf akan menjadi minus <strong>-{formatRupiah(Math.abs(saldoAkhirPreview))}</strong> dan otomatis berkurang setiap absensi hadir di-ACC.</span>
               </div>
             )}
           </div>

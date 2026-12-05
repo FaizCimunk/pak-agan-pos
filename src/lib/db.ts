@@ -3946,9 +3946,11 @@ export class PosDatabase {
   async getPayrollList(): Promise<Payroll[]> {
     if (isSupabaseConfigured && supabase) {
       try {
-        const { data, error } = await supabase.from('payroll').select('*').order('tanggal_kunci', { ascending: false });
-        if (!error && data && data.length > 0) {
-          return data.map((d: any) => ({
+        const { data, error } = await withQueryTimeout(
+          supabase.from('payroll').select('*').order('tanggal_kunci', { ascending: false }).limit(1000)
+        );
+        if (!error && data) {
+          const mapped = data.map((d: any) => ({
             ...d,
             cabang_nama: resolveLiveBranchName(d.cabang_id, d.cabang_nama),
             gaji_pokok: Number(d.gaji_pokok),
@@ -3957,8 +3959,10 @@ export class PosDatabase {
             potongan_tabungan: Number(d.potongan_tabungan || 0),
             total_tabungan_snapshot: Number(d.total_tabungan_snapshot || 0),
             gaji_bersih: Number(d.gaji_bersih),
-            upah_harian: Number(d.upah_harian || 0)
+            upah_harian: Number(d.upah_harian || 0),
           }));
+          saveLocalCache(STORAGE_KEYS.PAYROLL, mapped);
+          return mapped;
         }
       } catch (e) {
         console.warn('Fallback to local payroll:', e);
@@ -4105,7 +4109,8 @@ export class PosDatabase {
     const kar = kars.find(k => k.id === karyawanId);
     
     const saldoAwal = Number(kar?.total_tabungan || 0);
-    if (!meta?.allowOverdraft && nominal > saldoAwal && saldoAwal > 0) {
+    // Mode Unlimited: tarik / bon / koreksi keluar diperbolehkan melebihi saldo (saldo otomatis menjadi minus)
+    if (meta?.allowOverdraft === false && nominal > saldoAwal && saldoAwal > 0) {
       throw new Error(`Saldo dompet tidak mencukupi! Saldo saat ini: Rp ${saldoAwal.toLocaleString('id-ID')}`);
     }
     const saldoAkhir = saldoAwal - nominal;
@@ -4354,30 +4359,62 @@ export class PosDatabase {
 
   async lockPayroll(records: Payroll[]): Promise<boolean> {
     const existing = await this.getPayrollList();
-    const stampedRecords = records.map(r => ({
-      ...r,
-      id: isValidUuid(r.id) ? r.id : generateUUID(),
-      status: 'paid' as const,
-      tanggal_kunci: r.tanggal_kunci || new Date().toISOString()
-    }));
+    const lockBatchSuffix = Date.now().toString().slice(-5);
+    const lockNowIso = new Date().toISOString();
+
+    const stampedRecords: Payroll[] = [];
+    for (let idx = 0; idx < records.length; idx++) {
+      const r = records[idx];
+      const recId = generateUUID();
+      const baseSlip = r.slip_no || `SLIP/PAY/${idx + 1}`;
+      const uniqueSlipNo = `${baseSlip}-${lockBatchSuffix}${idx}`;
+
+      // Jika staf memiliki saldo dompet positif atau upah periode ini > 0, debit dari Dompet saat Kunci Gaji Periode
+      const latestKars = await this.getAllKaryawan();
+      const kar = latestKars.find(k => k.id === r.karyawan_id);
+      const currentSaldo = Number(kar?.total_tabungan || 0);
+      const nominalToDebit = Math.max(0, Math.min(currentSaldo, Number(r.gaji_bersih || 0)));
+
+      if (nominalToDebit > 0) {
+        await this.tarikTabunganKaryawan(
+          r.karyawan_id,
+          nominalToDebit,
+          `Kunci & Pencairan Gaji Periode (${r.periode_tanggal || uniqueSlipNo})`,
+          'Pak Agan (Owner Pusat)',
+          {
+            kategori: 'pencairan_gaji',
+            refId: recId,
+            allowOverdraft: true,
+            tanggal: lockNowIso.slice(0, 10),
+          }
+        );
+      }
+
+      const afterKars = await this.getAllKaryawan();
+      const afterKar = afterKars.find(k => k.id === r.karyawan_id);
+      const postLockSaldo = Number(afterKar?.total_tabungan ?? currentSaldo - nominalToDebit);
+
+      stampedRecords.push({
+        ...r,
+        id: recId,
+        slip_no: uniqueSlipNo,
+        status: 'paid' as const,
+        potongan_tabungan: 0,
+        total_tabungan_snapshot: postLockSaldo,
+        gaji_bersih: nominalToDebit,
+        tanggal_kunci: r.tanggal_kunci || lockNowIso,
+        keterangan:
+          nominalToDebit > 0
+            ? `Kunci Periode (${r.periode_tanggal || '-'}): Cair ${nominalToDebit.toLocaleString('id-ID')} • Sisa dompet ${postLockSaldo.toLocaleString('id-ID')}`
+            : r.keterangan || `Kunci Periode (${r.periode_tanggal || '-'})`,
+      });
+    }
+
     const updatedPayrolls = [...stampedRecords, ...existing];
     saveLocal(STORAGE_KEYS.PAYROLL, updatedPayrolls);
 
-    // Mark corresponding kasbon as settled locally
-    const allExpenses = loadLocal<PengeluaranKasbon[]>(STORAGE_KEYS.EXPENSES, INITIAL_EXPENSES);
-    const settledKaryawanIds = new Set(records.map(r => r.karyawan_id));
-
-    const updatedExpenses = allExpenses.map(e => {
-      if (e.jenis === 'kasbon' && e.status === 'approved' && settledKaryawanIds.has(e.karyawan_id || '')) {
-        return { ...e, is_settled: true };
-      }
-      return e;
-    });
-
-    saveLocal(STORAGE_KEYS.EXPENSES, updatedExpenses);
-
-    // Sync to Supabase
-    if (isSupabaseConfigured && supabase) {
+    // Sync to Supabase / Cloudflare D1
+    if (isSupabaseConfigured && supabase && stampedRecords.length > 0) {
       try {
         const payrollPayload = stampedRecords.map(r => ({
           id: r.id,
@@ -4398,34 +4435,11 @@ export class PosDatabase {
           status: 'paid',
           tanggal_kunci: r.tanggal_kunci,
           karyawan_telepon: r.karyawan_telepon || null,
-          keterangan: r.keterangan || null
+          keterangan: r.keterangan || null,
         }));
         await supabase.from('payroll').insert(payrollPayload);
-
-        // Update settled kasbon in Supabase
-        for (const karId of Array.from(settledKaryawanIds)) {
-          const karUuid = getKaryawanUuid(karId);
-          if (karUuid) {
-            await supabase.from('pengeluaran_kasbon')
-              .update({ is_settled: true })
-              .eq('karyawan_id', karUuid)
-              .eq('jenis', 'kasbon')
-              .eq('status', 'approved');
-          }
-        }
       } catch (e) {
         console.warn('Supabase lockPayroll insert error:', e);
-      }
-    }
-
-    // Auto-Setor Tabungan Karyawan jika payroll menyertakan potongan tabungan rutin
-    for (const r of records) {
-      if (r.potongan_tabungan && r.potongan_tabungan > 0) {
-        await this.setorTabunganKaryawan(
-          r.karyawan_id,
-          r.potongan_tabungan,
-          `Auto-Simpan Tabungan Gaji Mingguan (Slip #${r.slip_no})`
-        );
       }
     }
 
@@ -4436,7 +4450,7 @@ export class PosDatabase {
   }
 
   // --------------------------------------------------------------------------
-  // PENCAIRAN GAJI TUNGGAL (INDIVIDUAL SALARY PAYOUT)
+  // PENCAIRAN GAJI TUNGGAL (INDIVIDUAL SALARY PAYOUT - UNLIMITED BOLEH MINUS)
   // --------------------------------------------------------------------------
   async payoutKaryawanSalary(params: {
     payroll: Payroll;
@@ -4447,9 +4461,10 @@ export class PosDatabase {
   }): Promise<boolean> {
     const existing = await this.getPayrollList();
     const labelPeriode = params.payroll.periode_tanggal || params.payroll.slip_no;
-    const paidRecordId = isValidUuid(params.payroll.id) ? params.payroll.id : generateUUID();
+    const paidRecordId = generateUUID();
+    const uniqueSlipNo = `${params.payroll.slip_no}-${Date.now().toString().slice(-5)}`;
 
-    // 1. Catat pencairan/transfer gaji langsung mendebit saldo dompet staf
+    // 1. Catat pencairan/transfer gaji atau bon langsung mendebit saldo dompet staf (boleh minus / unlimited)
     if (params.nominalDicairkan > 0) {
       await this.tarikTabunganKaryawan(
         params.payroll.karyawan_id,
@@ -4472,6 +4487,7 @@ export class PosDatabase {
     const paidRecord: Payroll = {
       ...params.payroll,
       id: paidRecordId,
+      slip_no: uniqueSlipNo,
       status: 'paid',
       potongan_tabungan: 0,
       total_tabungan_snapshot: updatedSaldoSimpanan,
@@ -4483,61 +4499,16 @@ export class PosDatabase {
           ? `Transfer Penuh ${params.nominalDicairkan.toLocaleString('id-ID')} (Saldo dompet lunas Rp 0)`
           : updatedSaldoSimpanan > 0
             ? `Transfer ${params.nominalDicairkan.toLocaleString('id-ID')} • Sisa saldo dompet ${updatedSaldoSimpanan.toLocaleString('id-ID')}`
-            : `Transfer ${params.nominalDicairkan.toLocaleString('id-ID')} • Saldo minus/utang berjalan ${Math.abs(updatedSaldoSimpanan).toLocaleString('id-ID')}`),
+            : `Tarik / Bon ${params.nominalDicairkan.toLocaleString('id-ID')} • Saldo minus berjalan -${Math.abs(updatedSaldoSimpanan).toLocaleString('id-ID')}`),
     };
 
-    // Replace or add
     const updatedPayrolls = [
       paidRecord,
-      ...existing.filter(
-        p =>
-          p.id !== params.payroll.id &&
-          p.id !== paidRecordId &&
-          !(p.karyawan_id === params.payroll.karyawan_id && p.periode_tanggal && p.periode_tanggal === params.payroll.periode_tanggal)
-      ),
+      ...existing.filter(p => p.id !== paidRecordId),
     ];
     saveLocal(STORAGE_KEYS.PAYROLL, updatedPayrolls);
 
-    // 2. Tandai seluruh kasbon approved karyawan ini s.d. periode ini sebagai LUNAS (is_settled: true)
-    const settledLoanIds = new Set((params.payroll.kasbon_details || []).map(k => k.id));
-    const allExpenses = loadLocal<PengeluaranKasbon[]>(STORAGE_KEYS.EXPENSES, INITIAL_EXPENSES);
-    const updatedExpenses = allExpenses.map(e => {
-      const matchLoan =
-        settledLoanIds.size > 0
-          ? settledLoanIds.has(e.id)
-          : (e.jenis === 'kasbon' && e.status === 'approved' && e.karyawan_id === params.payroll.karyawan_id);
-      if (matchLoan) {
-        return { ...e, is_settled: true };
-      }
-      return e;
-    });
-
-    // 3. Simpan mutasi transfer bila ada dana yang benar-benar ditransfer (> 0)
-    if (params.nominalDicairkan > 0) {
-      const payoutRecord: PengeluaranKasbon = {
-        id: 'payout-' + Date.now(),
-        cabang_id: params.payroll.cabang_id,
-        cabang_nama: params.payroll.cabang_nama,
-        karyawan_id: params.payroll.karyawan_id,
-        pemohon_nama: params.payroll.karyawan_nama || 'Karyawan',
-        pemohon_telepon: params.payroll.karyawan_telepon,
-        jenis: 'kasbon',
-        keperluan: `Pencairan Gaji - ${labelPeriode} (Slip #${params.payroll.slip_no})`,
-        nominal: params.nominalDicairkan,
-        status: 'approved',
-        metode_pencairan: 'transfer',
-        bukti_transfer_url: params.buktiTransferUrl,
-        is_settled: true,
-        tanggal: new Date().toISOString(),
-        approved_by: 'Pak Agan (Owner Pusat)',
-        approved_at: new Date().toISOString(),
-      };
-      updatedExpenses.unshift(payoutRecord);
-    }
-
-    saveLocal(STORAGE_KEYS.EXPENSES, updatedExpenses);
-
-    // Sync to Supabase (best-effort)
+    // Sync to Cloudflare D1 / Supabase (best-effort)
     if (isSupabaseConfigured && supabase) {
       try {
         const karUuid = getKaryawanUuid(params.payroll.karyawan_id);
@@ -4547,7 +4518,7 @@ export class PosDatabase {
             id: paidRecordId,
             karyawan_id: karUuid,
             cabang_id: branchUuid,
-            slip_no: paidRecord.slip_no,
+            slip_no: uniqueSlipNo,
             periode_bulan: paidRecord.periode_bulan,
             periode_tahun: paidRecord.periode_tahun,
             tipe_gaji: paidRecord.tipe_gaji || 'harian',
@@ -4564,11 +4535,6 @@ export class PosDatabase {
             karyawan_telepon: paidRecord.karyawan_telepon || null,
             keterangan: paidRecord.keterangan || null,
           }]);
-          await supabase.from('pengeluaran_kasbon')
-            .update({ is_settled: true })
-            .eq('karyawan_id', karUuid)
-            .eq('jenis', 'kasbon')
-            .eq('status', 'approved');
         }
       } catch (e) {
         console.warn('Supabase payoutKaryawanSalary sync error:', e);
