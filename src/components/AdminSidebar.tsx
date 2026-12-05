@@ -63,22 +63,9 @@ export default function AdminSidebar({
       icon: Coins,
     },
     {
-      id: 'absensi',
-      label: 'Monitoring Presensi Cabang',
-      sub: 'Presensi kasir & ACC kehadiran',
-      icon: CalendarCheck,
-      badge: pendingAbsensiCount > 0 ? pendingAbsensiCount : null,
-    },
-    {
-      id: 'gaji',
-      label: 'Belanja dan Kas Kecil',
-      sub: 'Uang kas kasir & belanja kebutuhan',
-      icon: ShoppingBag,
-    },
-    {
       id: 'approval',
       label: 'Pusat Persetujuan',
-      sub: 'ACC belanja toko & presensi',
+      sub: 'ACC belanja toko, kas kecil & presensi',
       icon: Clock,
       badge: pendingCount > 0 ? pendingCount : null,
     },

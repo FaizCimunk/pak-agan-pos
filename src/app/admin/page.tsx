@@ -511,22 +511,32 @@ export default function AdminDashboardPage() {
     return expenseList.filter(e => isBranchMatch(e.cabang_id, selectedCabangId));
   }, [expenseList, selectedCabangId]);
 
-  // Aggregate Metrics (gabungkan transaksi lokal jika ada + rekap tutup shift abadi di Cloudflare D1)
+  // Aggregate Metrics (hanya shift yang sudah Tutup Buku / Rekap Harian Abadi di Cloudflare D1)
+  const openShiftIdsAll = useMemo(() => {
+    return new Set(shiftList.filter(s => s.status === 'open').map(s => s.id));
+  }, [shiftList]);
+
   const totalOmzetGlobal = useMemo(() => {
-    const trxSum = filteredTransaksi.reduce((sum, t) => sum + (t.status === 'completed' ? t.total : 0), 0);
+    const trxSum = filteredTransaksi.reduce((sum, t) => {
+      if (t.status !== 'completed') return sum;
+      if (t.shift_id && openShiftIdsAll.has(t.shift_id)) return sum;
+      return sum + t.total;
+    }, 0);
     const rekapSum = rekapHarianList
       .filter(r => selectedCabangId === 'all' || isBranchMatch(r.cabang_id, selectedCabangId))
       .reduce((sum, r) => sum + Number(r.omzet_kotor || 0), 0);
     return Math.max(trxSum, rekapSum);
-  }, [filteredTransaksi, rekapHarianList, selectedCabangId]);
+  }, [filteredTransaksi, rekapHarianList, selectedCabangId, openShiftIdsAll]);
 
   const totalTransaksiCount = useMemo(() => {
-    const trxCount = filteredTransaksi.filter(t => t.status === 'completed').length;
+    const trxCount = filteredTransaksi.filter(
+      t => t.status === 'completed' && !(t.shift_id && openShiftIdsAll.has(t.shift_id))
+    ).length;
     const rekapCount = rekapHarianList
       .filter(r => selectedCabangId === 'all' || isBranchMatch(r.cabang_id, selectedCabangId))
       .reduce((sum, r) => sum + Number(r.jumlah_nota || 0), 0);
     return Math.max(trxCount, rekapCount);
-  }, [filteredTransaksi, rekapHarianList, selectedCabangId]);
+  }, [filteredTransaksi, rekapHarianList, selectedCabangId, openShiftIdsAll]);
 
   const pendingExpenses = useMemo(() => {
     return expenseList.filter(e => e.status === 'pending');
@@ -713,14 +723,18 @@ export default function AdminDashboardPage() {
         });
 
         let totalDays = 0;
+        const upahRate = kar.gaji_harian || (kar.gaji_pokok ? Math.round(kar.gaji_pokok / 6) : 100000);
+        let gajiPokok = 0;
         for (const a of match) {
-          if (a.status === 'hadir') totalDays += 1;
-          else if (a.status === 'setengah_hari') totalDays += 0.5;
+          if (a.status === 'hadir') {
+            totalDays += 1;
+            gajiPokok += a.upah_harian_terhitung !== undefined && a.upah_harian_terhitung > 0 ? a.upah_harian_terhitung : upahRate;
+          } else if (a.status === 'setengah_hari') {
+            totalDays += 0.5;
+            gajiPokok += a.upah_harian_terhitung !== undefined && a.upah_harian_terhitung > 0 ? a.upah_harian_terhitung : Math.round(upahRate * 0.5);
+          }
         }
         const staffPresence = totalDays;
-
-        const upahRate = kar.gaji_harian || 100000;
-        const gajiPokok = staffPresence * upahRate;
         // Tidak ada pemotongan menabung di muka; sisa gaji yg belum ditransfer otomatis masuk Saldo Simpanan
         const gajiBersih = Math.max(0, gajiPokok - totalKasbon);
         const saldoSimpananBank = kar.total_tabungan || 0;
@@ -874,18 +888,26 @@ export default function AdminDashboardPage() {
 
       const totalGajiKaryawan = upahDeductionMode === 'presensi_riil' ? actualPresensiGaji : standardDailyWage;
 
-      // 3. Omzet & Total HPP Bahan Baku Terpakai (mengikuti tanggal BUKA kasir shift)
-      const branchTrx = transaksiList.filter(t => 
-        isBranchMatch(t.cabang_id, cabang.id) && 
-        t.status === 'completed' && 
-        getBusinessDateForRecord({
-          timestamp: t.waktu,
-          shiftId: t.shift_id,
-          cabangId: t.cabang_id,
-          shifts: shiftList,
-          isBranchEqual: isBranchMatch,
-        }) === targetDate
+      // 3. Omzet & Total HPP Bahan Baku Terpakai (hanya shift yang sudah Tutup Buku / Rekap Harian Abadi, mengikuti tanggal BUKA shift)
+      const openShiftIdsBranch = new Set(
+        shiftList
+          .filter(s => s.status === 'open' && isBranchMatch(s.cabang_id, cabang.id))
+          .map(s => s.id)
       );
+      const branchTrx = transaksiList.filter(t => {
+        if (!isBranchMatch(t.cabang_id, cabang.id)) return false;
+        if (t.status !== 'completed') return false;
+        if (t.shift_id && openShiftIdsBranch.has(t.shift_id)) return false;
+        return (
+          getBusinessDateForRecord({
+            timestamp: t.waktu,
+            shiftId: t.shift_id,
+            cabangId: t.cabang_id,
+            shifts: shiftList,
+            isBranchEqual: isBranchMatch,
+          }) === targetDate
+        );
+      });
       let omzetKotor = 0;
       let totalHppBahan = 0;
 
@@ -911,13 +933,13 @@ export default function AdminDashboardPage() {
         });
       });
 
-      // Ringkasan Harian Tutup Shift (terisi otomatis begitu cabang menekan Tutup Shift, tanpa tarik ratusan struk real-time)
+      // Ringkasan Harian Tutup Shift (terisi otomatis begitu cabang menekan Tutup Shift, tidak tertutupi 1 struk lawas)
       const archivedRec = rekapHarianList.find(
         r => r.tanggal === targetDate && isBranchMatch(r.cabang_id, cabang.id)
       );
-      if (branchTrx.length === 0 && archivedRec) {
-        omzetKotor = archivedRec.omzet_kotor || 0;
-        totalHppBahan = archivedRec.total_hpp || 0;
+      if (archivedRec && (branchTrx.length === 0 || Number(archivedRec.omzet_kotor || 0) >= omzetKotor)) {
+        omzetKotor = Number(archivedRec.omzet_kotor || 0);
+        totalHppBahan = Number(archivedRec.total_hpp || 0);
       } else if (branchTrx.length === 0 && !archivedRec) {
         const closedForBranchDate = shiftList.filter(
           s => s.status === 'closed' && isBranchMatch(s.cabang_id, cabang.id) && getShiftOperationalDate(s) === targetDate
@@ -1158,17 +1180,10 @@ export default function AdminDashboardPage() {
   // --------------------------------------------------------------------------
   const channelBreakdown = useMemo(() => {
     const targetDate = selectedBossSummaryDate;
-    const dayTrx = transaksiList.filter(t => 
-      t.status === 'completed' && 
-      getBusinessDateForRecord({
-        timestamp: t.waktu,
-        shiftId: t.shift_id,
-        cabangId: t.cabang_id,
-        shifts: shiftList,
-        isBranchEqual: isBranchMatch,
-      }) === targetDate &&
-      (selectedCabangId === 'all' || isBranchMatch(t.cabang_id, selectedCabangId))
-    );
+    const targetBranches =
+      selectedCabangId === 'all'
+        ? cabangList
+        : cabangList.filter(c => isBranchMatch(c.id, selectedCabangId));
 
     let tunaiTotal = 0;
     let qrisTotal = 0;
@@ -1176,51 +1191,76 @@ export default function AdminDashboardPage() {
     let shopeeTotal = 0;
     let gofoodTotal = 0;
     let grabfoodTotal = 0;
+    let totalCount = 0;
 
-    dayTrx.forEach(t => {
-      const mb = t.metode_bayar?.toLowerCase() || 'tunai';
-      if (mb === 'tunai') {
-        tunaiTotal += t.total;
-      } else if (mb === 'qris') {
-        qrisTotal += t.total;
-      } else if (mb === 'transfer') {
-        transferTotal += t.total;
-      } else if (mb === 'shopeefood') {
-        shopeeTotal += t.total;
-      } else if (mb === 'gofood') {
-        gofoodTotal += t.total;
-      } else if (mb === 'grabfood') {
-        grabfoodTotal += t.total;
-      } else {
-        tunaiTotal += t.total;
-      }
-    });
-
-    let totalCount = dayTrx.length;
-    if (dayTrx.length === 0) {
-      const archivedRows = rekapHarianList.filter(
-        r =>
-          r.tanggal === targetDate &&
-          (selectedCabangId === 'all' || isBranchMatch(r.cabang_id, selectedCabangId))
+    for (const cabang of targetBranches) {
+      const openShiftIdsBranch = new Set(
+        shiftList
+          .filter(s => s.status === 'open' && isBranchMatch(s.cabang_id, cabang.id))
+          .map(s => s.id)
       );
-      if (archivedRows.length > 0) {
-        archivedRows.forEach(r => {
-          tunaiTotal += Number(r.tunai_masuk || 0);
-          qrisTotal += Number(r.qris_masuk || 0);
-          transferTotal += Number(r.transfer_masuk || 0);
-          shopeeTotal += Number(r.shopeefood_masuk || 0);
-          gofoodTotal += Number(r.gofood_masuk || 0);
-          grabfoodTotal += Number(r.grabfood_masuk || 0);
-          totalCount += Number(r.jumlah_nota || 0);
-        });
+      const branchTrx = transaksiList.filter(t => {
+        if (!isBranchMatch(t.cabang_id, cabang.id)) return false;
+        if (t.status !== 'completed') return false;
+        if (t.shift_id && openShiftIdsBranch.has(t.shift_id)) return false;
+        return (
+          getBusinessDateForRecord({
+            timestamp: t.waktu,
+            shiftId: t.shift_id,
+            cabangId: t.cabang_id,
+            shifts: shiftList,
+            isBranchEqual: isBranchMatch,
+          }) === targetDate
+        );
+      });
+
+      let bTunai = 0;
+      let bQris = 0;
+      let bTransfer = 0;
+      let bShopee = 0;
+      let bGofood = 0;
+      let bGrab = 0;
+
+      branchTrx.forEach(t => {
+        const mb = t.metode_bayar?.toLowerCase() || 'tunai';
+        if (mb === 'tunai' || mb === 'cash') bTunai += t.total;
+        else if (mb === 'qris') bQris += t.total;
+        else if (mb.includes('transfer') || mb === 'tf' || mb === 'bank') bTransfer += t.total;
+        else if (mb.includes('shopee')) bShopee += t.total;
+        else if (mb.includes('gofood') || mb.includes('gopay')) bGofood += t.total;
+        else if (mb.includes('grab') || mb.includes('ovo')) bGrab += t.total;
+        else bTunai += t.total;
+      });
+
+      const bTrxTotal = bTunai + bQris + bTransfer + bShopee + bGofood + bGrab;
+      const archivedRec = rekapHarianList.find(
+        r => r.tanggal === targetDate && isBranchMatch(r.cabang_id, cabang.id)
+      );
+
+      if (archivedRec && (branchTrx.length === 0 || Number(archivedRec.omzet_kotor || 0) >= bTrxTotal)) {
+        tunaiTotal += Number(archivedRec.tunai_masuk || 0);
+        qrisTotal += Number(archivedRec.qris_masuk || 0);
+        transferTotal += Number(archivedRec.transfer_masuk || 0);
+        shopeeTotal += Number(archivedRec.shopeefood_masuk || 0);
+        gofoodTotal += Number(archivedRec.gofood_masuk || 0);
+        grabfoodTotal += Number(archivedRec.grabfood_masuk || 0);
+        totalCount += Number(archivedRec.jumlah_nota || 0);
+      } else if (branchTrx.length > 0) {
+        tunaiTotal += bTunai;
+        qrisTotal += bQris;
+        transferTotal += bTransfer;
+        shopeeTotal += bShopee;
+        gofoodTotal += bGofood;
+        grabfoodTotal += bGrab;
+        totalCount += branchTrx.length;
       } else {
-        const closedShiftsForDate = shiftList.filter(
+        const closedShiftsForBranch = shiftList.filter(
           s =>
             s.status === 'closed' &&
-            getShiftOperationalDate(s) === targetDate &&
-            (selectedCabangId === 'all' || isBranchMatch(s.cabang_id, selectedCabangId))
+            isBranchMatch(s.cabang_id, cabang.id) &&
+            getShiftOperationalDate(s) === targetDate
         );
-        closedShiftsForDate.forEach(s => {
+        closedShiftsForBranch.forEach(s => {
           tunaiTotal += Number(s.total_tunai_masuk || 0);
           qrisTotal += Number(s.total_qris_masuk || 0);
           transferTotal += Number(s.total_transfer_masuk || 0);
@@ -1245,7 +1285,7 @@ export default function AdminDashboardPage() {
       grabfoodTotal,
       totalChannel,
     };
-  }, [transaksiList, selectedBossSummaryDate, selectedCabangId, shiftList, rekapHarianList]);
+  }, [cabangList, transaksiList, selectedBossSummaryDate, selectedCabangId, shiftList, rekapHarianList]);
 
   // Redirect to login if not authenticated
   if (!isAuthenticated) {
@@ -2378,79 +2418,111 @@ export default function AdminDashboardPage() {
               </div>
             </div>
 
-            {/* Quick Metrics */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-soft-sm">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                  Total Belanja Toko (Disetujui)
-                </span>
-                <div className="text-xl font-mono font-extrabold text-emerald-800 mt-1 tabular-nums">
-                  {formatRupiah(
-                    expenseList
-                      .filter(e => e.status === 'approved' && (approvalCabangFilter === 'all' || isBranchMatch(e.cabang_id, approvalCabangFilter)))
-                      .reduce((sum, e) => sum + e.nominal, 0)
-                  )}
-                </div>
-                <span className="text-[10px] text-slate-400 mt-1 block">
-                  Bahan baku, gas LPG, es batu &amp; operasional
-                </span>
-              </div>
+            {/* Quick Metrics (sinkron dengan filter Tanggal, Cabang & Jenis Pengeluaran aktif) */}
+            {(() => {
+              const scopeExpenses = expenseList.filter(exp => {
+                if (approvalCabangFilter !== 'all' && !isBranchMatch(exp.cabang_id, approvalCabangFilter)) return false;
+                if (approvalJenisFilter === 'belanja' && exp.jenis !== 'belanja' && exp.jenis !== 'kasbon') return false;
+                if (approvalDateMode === 'selected') {
+                  const itemDate = getBusinessDateForRecord({
+                    timestamp: exp.tanggal,
+                    shiftId: exp.shift_id,
+                    cabangId: exp.cabang_id,
+                    shifts: shiftList,
+                    isBranchEqual: isBranchMatch,
+                  });
+                  if (itemDate !== approvalDateFilter) return false;
+                }
+                return true;
+              });
+              const approvedScoped = scopeExpenses.filter(e => e.status === 'approved');
+              const totalBelanjaApprovedScoped = approvedScoped.reduce((sum, e) => sum + Number(e.nominal || 0), 0);
+              const totalTransferApprovedScoped = approvedScoped
+                .filter(e => e.metode_pencairan === 'transfer')
+                .reduce((sum, e) => sum + Number(e.nominal || 0), 0);
+              const totalLaciApprovedScoped = approvedScoped
+                .filter(e => e.metode_pencairan === 'laci' || !e.metode_pencairan)
+                .reduce((sum, e) => sum + Number(e.nominal || 0), 0);
+              const pendingScopedBranchCount = expenseList.filter(
+                e => e.status === 'pending' && (approvalCabangFilter === 'all' || isBranchMatch(e.cabang_id, approvalCabangFilter))
+              ).length;
+              const dateRangeBadge =
+                approvalDateMode === 'selected' ? `Tgl ${formatTanggalId(approvalDateFilter)}` : 'Semua Tanggal';
 
-              <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-soft-sm">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                  Belanja Transfer Bank Pusat
-                </span>
-                <div className="text-xl font-mono font-extrabold text-amber-700 mt-1 tabular-nums">
-                  {formatRupiah(
-                    expenseList
-                      .filter(e => e.status === 'approved' && e.metode_pencairan === 'transfer' && (approvalCabangFilter === 'all' || isBranchMatch(e.cabang_id, approvalCabangFilter)))
-                      .reduce((sum, e) => sum + e.nominal, 0)
-                  )}
-                </div>
-                <span className="text-[10px] text-slate-400 mt-1 block">
-                  Dibayar langsung via transfer pusat
-                </span>
-              </div>
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-soft-sm">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                        Total Belanja Toko (Disetujui)
+                      </span>
+                      <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                        {dateRangeBadge}
+                      </span>
+                    </div>
+                    <div className="text-xl font-mono font-extrabold text-emerald-800 mt-1 tabular-nums">
+                      {formatRupiah(totalBelanjaApprovedScoped)}
+                    </div>
+                    <span className="text-[10px] text-slate-400 mt-1 block">
+                      Bahan baku, gas LPG, es batu &amp; operasional
+                    </span>
+                  </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setApprovalStatusFilter('pending');
-                  setApprovalDateMode('all');
-                }}
-                className="text-left p-4 rounded-2xl bg-amber-50/70 hover:bg-amber-50 border border-amber-200/80 shadow-soft-sm transition-colors"
-              >
-                <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider block">
-                  ⏳ Menunggu Persetujuan Pusat
-                </span>
-                <div className="text-xl font-mono font-extrabold text-rose-600 mt-1 tabular-nums">
-                  {
-                    expenseList
-                      .filter(e => e.status === 'pending' && (approvalCabangFilter === 'all' || isBranchMatch(e.cabang_id, approvalCabangFilter)))
-                      .length
-                  } Pengajuan
-                </div>
-                <span className="text-[10px] text-amber-700 mt-1 block font-semibold">
-                  Klik untuk tampilkan antrean menunggu ACC
-                </span>
-              </button>
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-soft-sm">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                        Belanja Transfer Bank Pusat
+                      </span>
+                      <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+                        {dateRangeBadge}
+                      </span>
+                    </div>
+                    <div className="text-xl font-mono font-extrabold text-amber-700 mt-1 tabular-nums">
+                      {formatRupiah(totalTransferApprovedScoped)}
+                    </div>
+                    <span className="text-[10px] text-slate-400 mt-1 block">
+                      Dibayar langsung via transfer pusat
+                    </span>
+                  </div>
 
-              <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-soft-sm">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                  Potong Kas Laci Kasir Cabang
-                </span>
-                <div className="text-xl font-mono font-extrabold text-brand-dark mt-1 tabular-nums">
-                  {formatRupiah(
-                    expenseList
-                      .filter(e => e.status === 'approved' && e.metode_pencairan === 'laci' && (approvalCabangFilter === 'all' || isBranchMatch(e.cabang_id, approvalCabangFilter)))
-                      .reduce((sum, e) => sum + e.nominal, 0)
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setApprovalStatusFilter('pending');
+                      setApprovalDateMode('all');
+                    }}
+                    className="text-left p-4 rounded-2xl bg-amber-50/70 hover:bg-amber-50 border border-amber-200/80 shadow-soft-sm transition-colors"
+                  >
+                    <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider block">
+                      ⏳ Menunggu Persetujuan Pusat
+                    </span>
+                    <div className="text-xl font-mono font-extrabold text-rose-600 mt-1 tabular-nums">
+                      {pendingScopedBranchCount} Pengajuan
+                    </div>
+                    <span className="text-[10px] text-amber-700 mt-1 block font-semibold">
+                      Klik untuk tampilkan antrean menunggu ACC
+                    </span>
+                  </button>
+
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-soft-sm">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                        Potong Kas Laci Kasir Cabang
+                      </span>
+                      <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
+                        {dateRangeBadge}
+                      </span>
+                    </div>
+                    <div className="text-xl font-mono font-extrabold text-brand-dark mt-1 tabular-nums">
+                      {formatRupiah(totalLaciApprovedScoped)}
+                    </div>
+                    <span className="text-[10px] text-slate-400 mt-1 block">
+                      Mengurangi saldo kas fisik kasir
+                    </span>
+                  </div>
                 </div>
-                <span className="text-[10px] text-slate-400 mt-1 block">
-                  Mengurangi saldo kas fisik kasir
-                </span>
-              </div>
-            </div>
+              );
+            })()}
 
             {/* Filter Controls Bar */}
             <div className="bg-white rounded-2xl border border-slate-200/80 shadow-soft-sm p-4 space-y-3">
@@ -2845,10 +2917,21 @@ export default function AdminDashboardPage() {
               const branchFiltered = absensiList.filter(a => selectedCabangId === 'all' || isBranchMatch(a.cabang_id, selectedCabangId));
               const dateFiltered = branchFiltered.filter(a => absensiDateFilterMode === 'all' || a.tanggal === selectedAbsensiDate);
               const pendingBranchCount = branchFiltered.filter(a => a.approval_status === 'pending').length;
+              const getAbsRowWage = (a: Absensi): number => {
+                if (a.status !== 'hadir' && a.status !== 'setengah_hari') return 0;
+                if (a.upah_harian_terhitung !== undefined && a.upah_harian_terhitung > 0) {
+                  return a.upah_harian_terhitung;
+                }
+                const emp = karyawanList.find(
+                  k => k.id === a.karyawan_id || (k.nama && a.karyawan_nama && k.nama.toLowerCase().trim() === a.karyawan_nama.toLowerCase().trim())
+                );
+                const baseRate = emp?.gaji_harian || (emp?.gaji_pokok ? Math.round(emp.gaji_pokok / 6) : 100000);
+                return a.status === 'setengah_hari' ? Math.round(baseRate * 0.5) : baseRate;
+              };
               const approvedHadirCount = dateFiltered.filter(a => isAbsensiApproved(a) && (a.status === 'hadir' || a.status === 'setengah_hari')).length;
               const totalUpahApproved = dateFiltered
                 .filter(a => isAbsensiApproved(a) && (a.status === 'hadir' || a.status === 'setengah_hari'))
-                .reduce((sum, a) => sum + (a.upah_harian_terhitung ?? (a.status === 'setengah_hari' ? 50000 : 100000)), 0);
+                .reduce((sum, a) => sum + getAbsRowWage(a), 0);
               const pendingInFiltered = filteredAbsensiList.filter(a => a.approval_status === 'pending');
 
               return (
@@ -3114,7 +3197,7 @@ export default function AdminDashboardPage() {
                             filteredAbsensiList.map(abs => {
                               const branch = cabangList.find(c => isBranchMatch(c.id, abs.cabang_id));
                               const appStatus = abs.approval_status || 'approved';
-                              const rowWage = abs.upah_harian_terhitung ?? (abs.status === 'hadir' ? 100000 : abs.status === 'setengah_hari' ? 50000 : 0);
+                              const rowWage = getAbsRowWage(abs);
 
                               return (
                                 <tr key={abs.id} className={`transition-colors ${appStatus === 'pending' ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-slate-50/70'}`}>

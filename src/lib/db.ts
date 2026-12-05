@@ -1777,13 +1777,14 @@ export class PosDatabase {
 
   async getAbsensiList(karyawanId?: string, cabangId?: string, tanggal?: string): Promise<Absensi[]> {
     let cloudList: Absensi[] = [];
+    let cloudFetchOk = false;
     if (isSupabaseConfigured && supabase) {
       try {
         let query = supabase
           .from('absensi')
           .select('*')
           .order('tanggal', { ascending: false })
-          .limit(tanggal ? 200 : 350);
+          .limit(tanggal ? 500 : 2000);
         if (karyawanId && karyawanId !== 'all') {
           const karUuid = getKaryawanUuid(karyawanId);
           if (karUuid) query = query.eq('karyawan_id', karUuid);
@@ -1795,6 +1796,7 @@ export class PosDatabase {
         if (tanggal) query = query.eq('tanggal', tanggal);
         const { data, error } = await withQueryTimeout(query);
         if (!error && data) {
+          cloudFetchOk = true;
           cloudList = data.map((d: any) => this.decodeAbsensiRecord(d));
         }
       } catch (e) {
@@ -1806,41 +1808,26 @@ export class PosDatabase {
       this.decodeAbsensiRecord(a)
     );
 
-    // Auto-migrasi jadwal shift jam operasional sore-malam Serabi & Wedang (16:00 - 23:30)
-    let hasOutdated = false;
-    for (const a of all) {
-      if (
-        a.jam_masuk === '08:00' ||
-        a.jam_masuk === '08:05' ||
-        a.jam_masuk === '07:55' ||
-        a.jam_masuk === '08:10' ||
-        a.jam_masuk?.startsWith('08:') ||
-        a.jam_masuk?.startsWith('07:') ||
-        a.jam_pulang === '16:00' ||
-        a.jam_pulang === '16:05' ||
-        a.catatan?.includes('Shift Pagi')
-      ) {
-        if (a.jam_masuk === '08:05') a.jam_masuk = '16:05';
-        else if (a.jam_masuk === '07:55') a.jam_masuk = '15:55';
-        else if (a.jam_masuk === '08:10') a.jam_masuk = '16:10';
-        else if (a.jam_masuk === '08:00' || a.jam_masuk?.startsWith('08:') || a.jam_masuk?.startsWith('07:')) a.jam_masuk = '16:00';
-
-        if (a.jam_pulang === '16:00' || a.jam_pulang === '16:05' || !a.jam_pulang) {
-          a.jam_pulang = '23:30';
+    // Kumpulkan antrean absensi offline yang masih menunggu upload di IndexedDB agar tidak hilang sebelum terkirim
+    const pendingAbsKeys = new Set<string>();
+    if (cloudFetchOk) {
+      try {
+        const pendingOps = await getPendingOps();
+        for (const op of pendingOps) {
+          if (op.type === 'save_absensi' && Array.isArray(op.payload)) {
+            for (const entry of op.payload as any[]) {
+              const normKar =
+                getKaryawanUuid(entry.karyawan_id) ||
+                (entry.karyawan_nama ? String(entry.karyawan_nama).toLowerCase().trim() : entry.karyawan_id);
+              if (normKar && entry.tanggal) {
+                pendingAbsKeys.add(`${normKar}-${entry.tanggal}`);
+              }
+            }
+          }
         }
-
-        if (a.catatan?.includes('Shift Pagi Weekend') || a.catatan === 'Shift Weekend') {
-          a.catatan = 'Shift Sore-Malam Weekend';
-        } else if (a.catatan?.includes('Shift Pagi')) {
-          a.catatan = a.catatan.replace('Shift Pagi', 'Shift Sore-Malam');
-        } else if (!a.catatan || a.catatan === 'Hadir' || a.catatan === 'Tepat Waktu') {
-          a.catatan = 'Shift Sore-Malam';
-        }
-        hasOutdated = true;
+      } catch {
+        // Abaikan jika IndexedDB tidak tersedia
       }
-    }
-    if (hasOutdated) {
-      saveLocalCache(STORAGE_KEYS.ABSENSI, all);
     }
 
     const getKey = (a: Absensi) => {
@@ -1856,9 +1843,13 @@ export class PosDatabase {
       const key = getKey(a);
       const existingCloud = combinedMap.get(key);
       if (!existingCloud) {
-        combinedMap.set(key, a);
+        // Jika D1 sukses merespons, jangan hidupkan lagi baris demo/hantu lama di localStorage
+        // kecuali item tersebut memang masih antre offline di IndexedDB.
+        if (!cloudFetchOk || pendingAbsKeys.has(key)) {
+          combinedMap.set(key, a);
+        }
       } else if (a.approved_at && (!existingCloud.approved_at || a.approved_at > existingCloud.approved_at)) {
-        // Pertahankan keputusan ACC/Tolak lokal jika cloud belum memiliki kolom/update terbaru
+        // Pertahankan keputusan ACC/Tolak lokal jika cloud belum memiliki update terbaru
         combinedMap.set(key, {
           ...existingCloud,
           approval_status: a.approval_status,
@@ -1872,7 +1863,7 @@ export class PosDatabase {
     const combined = Array.from(combinedMap.values()).sort(
       (a, b) => new Date(b.tanggal).getTime() - new Date(a.tanggal).getTime()
     );
-    if (cloudList.length > 0) {
+    if (cloudFetchOk && (!karyawanId || karyawanId === 'all') && (!cabangId || cabangId === 'all') && !tanggal) {
       saveLocalCache(STORAGE_KEYS.ABSENSI, combined);
     }
 
@@ -2525,52 +2516,44 @@ export class PosDatabase {
       }
     }
 
-    // Otomatis catat presensi masuk kasir sesuai jam aktual buka shift
-    try {
-      const now = new Date();
-      const jamMasukAktual = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      const todayDate = this.getWibDateString(now);
-      const absensiList = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, INITIAL_ABSENSI);
-      const existingAbs = absensiList.find(a => a.karyawan_id === karyawan_id && a.tanggal === todayDate);
+    // Catat presensi masuk hanya pada mode demo lokal (pada mode cloud D1, presensi riil dikirim dari menu Presensi Staf)
+    if (!isSupabaseConfigured) {
+      try {
+        const now = new Date();
+        const jamMasukAktual = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        const todayDate = this.getWibDateString(now);
+        const absensiList = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, INITIAL_ABSENSI);
+        const existingAbs = absensiList.find(a => a.karyawan_id === karyawan_id && a.tanggal === todayDate);
 
-      const karObj = await this.getKaryawanById(karyawan_id);
-      const upah = karObj?.gaji_harian || 100000;
+        if (!existingAbs) {
+          const karObj = await this.getKaryawanById(karyawan_id);
+          const upah = karObj?.gaji_harian || (karObj?.gaji_pokok ? Math.round(karObj.gaji_pokok / 6) : 100000);
+          const cabangList = await this.getCabangList();
+          const cbgObj = cabangList.find(c => c.id === cabang_id);
 
-      const cabangList = await this.getCabangList();
-      const cbgObj = cabangList.find(c => c.id === cabang_id);
-
-      if (existingAbs) {
-        existingAbs.jam_masuk = jamMasukAktual;
-        existingAbs.status = 'hadir';
-        if (!existingAbs.approval_status) {
-          existingAbs.approval_status = 'pending';
+          absensiList.push({
+            id: `abs-${karyawan_id}-${todayDate}`,
+            karyawan_id,
+            karyawan_nama,
+            cabang_id,
+            cabang_nama: cbgObj?.nama || 'Cabang Outlet',
+            tanggal: todayDate,
+            jam_masuk: jamMasukAktual,
+            jam_pulang: '23:30',
+            status: 'hadir',
+            upah_harian_terhitung: upah,
+            catatan: `Buka Shift ${jamMasukAktual}`,
+            recorded_by: karyawan_nama,
+            approval_status: 'pending',
+          });
+          saveLocal(STORAGE_KEYS.ABSENSI, absensiList);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('pak_agan_db_updated'));
+          }
         }
-        if (!existingAbs.catatan || existingAbs.catatan.includes('Shift')) {
-          existingAbs.catatan = `Buka Shift ${jamMasukAktual}`;
-        }
-      } else {
-        absensiList.push({
-          id: `abs-${karyawan_id}-${todayDate}`,
-          karyawan_id,
-          karyawan_nama,
-          cabang_id,
-          cabang_nama: cbgObj?.nama || 'Cabang Outlet',
-          tanggal: todayDate,
-          jam_masuk: jamMasukAktual,
-          jam_pulang: '23:30',
-          status: 'hadir',
-          upah_harian_terhitung: upah,
-          catatan: `Buka Shift ${jamMasukAktual}`,
-          recorded_by: karyawan_nama,
-          approval_status: 'pending',
-        });
+      } catch (e) {
+        console.warn('Gagal auto-catat absensi saat openShift:', e);
       }
-      saveLocal(STORAGE_KEYS.ABSENSI, absensiList);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('pak_agan_db_updated'));
-      }
-    } catch (e) {
-      console.warn('Gagal auto-catat absensi saat openShift:', e);
     }
 
     return newShift;
@@ -2909,7 +2892,7 @@ export class PosDatabase {
       const now = new Date();
       const jamPulangAktual = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const todayDate = this.getWibDateString(active.waktu_buka || now);
-      const absensiList = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, INITIAL_ABSENSI);
+      const absensiList = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, isSupabaseConfigured ? [] : INITIAL_ABSENSI);
       const existingAbs = absensiList.find(a => a.karyawan_id === active.karyawan_id && a.tanggal === todayDate);
       if (existingAbs) {
         existingAbs.jam_pulang = jamPulangAktual;
@@ -3536,6 +3519,21 @@ export class PosDatabase {
       }
     }
 
+    const pendingExpIds = new Set<string>();
+    if (cloudFetchOk) {
+      try {
+        const pendingOps = await getPendingOps();
+        for (const op of pendingOps) {
+          if (op.type === 'create_pengeluaran' && op.payload && typeof op.payload === 'object') {
+            const pId = (op.payload as { id?: string }).id;
+            if (pId) pendingExpIds.add(pId);
+          }
+        }
+      } catch {
+        // Abaikan jika IndexedDB tidak tersedia
+      }
+    }
+
     const defaultLocal = isSupabaseConfigured ? [] : INITIAL_EXPENSES;
     const all = loadLocal<PengeluaranKasbon[]>(STORAGE_KEYS.EXPENSES, defaultLocal);
     const combinedMap = new Map<string, PengeluaranKasbon>();
@@ -3545,10 +3543,12 @@ export class PosDatabase {
     for (const exp of all) {
       const existingCloud = combinedMap.get(exp.id);
       if (!existingCloud) {
-        combinedMap.set(exp.id, {
-          ...exp,
-          cabang_nama: resolveLiveBranchName(exp.cabang_id, exp.cabang_nama),
-        });
+        if (!cloudFetchOk || pendingExpIds.has(exp.id)) {
+          combinedMap.set(exp.id, {
+            ...exp,
+            cabang_nama: resolveLiveBranchName(exp.cabang_id, exp.cabang_nama),
+          });
+        }
       } else {
         const localNewerDecision =
           (exp.approved_at && (!existingCloud.approved_at || exp.approved_at >= existingCloud.approved_at)) ||
@@ -3580,7 +3580,7 @@ export class PosDatabase {
     const combined = Array.from(combinedMap.values()).sort(
       (a, b) => new Date(b.tanggal).getTime() - new Date(a.tanggal).getTime()
     );
-    if (cloudFetchOk && (!cabangId || cabangId === 'all' || cloudExpenses.length > 0)) {
+    if (cloudFetchOk && (!cabangId || cabangId === 'all')) {
       saveLocalCache(STORAGE_KEYS.EXPENSES, combined);
     }
 
@@ -6065,15 +6065,38 @@ export class PosDatabase {
       }
     }
 
+    const pendingRekapKeys = new Set<string>();
+    if (cloudTableReady) {
+      try {
+        const pendingOps = await getPendingOps();
+        for (const op of pendingOps) {
+          if (op.type === 'close_shift' && op.payload && typeof op.payload === 'object') {
+            const p = op.payload as { rekap?: RekapPenjualanHarian | null };
+            if (p.rekap?.tanggal && p.rekap?.cabang_id) {
+              pendingRekapKeys.add(`${p.rekap.tanggal}__${getBranchUuid(p.rekap.cabang_id) || p.rekap.cabang_id}`);
+            }
+          }
+        }
+      } catch {
+        // Abaikan jika IndexedDB tidak tersedia
+      }
+    }
+
     const merged = new Map<string, RekapPenjualanHarian>();
     for (const r of localList) {
-      merged.set(`${r.tanggal}__${getBranchUuid(r.cabang_id) || r.cabang_id}`, r);
+      const k = `${r.tanggal}__${getBranchUuid(r.cabang_id) || r.cabang_id}`;
+      if (!cloudTableReady || pendingRekapKeys.has(k)) {
+        merged.set(k, r);
+      }
     }
     for (const r of cloudList) {
       merged.set(`${r.tanggal}__${getBranchUuid(r.cabang_id) || r.cabang_id}`, r);
     }
 
     let list = Array.from(merged.values());
+    if (cloudTableReady && !startDate && !endDate) {
+      saveLocalCache(STORAGE_KEYS.REKAP_HARIAN, list);
+    }
     if (startDate) list = list.filter(r => r.tanggal >= startDate);
     if (endDate) list = list.filter(r => r.tanggal <= endDate);
     list.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
