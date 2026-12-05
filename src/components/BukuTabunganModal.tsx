@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { Karyawan, TabunganKaryawanItem } from '@/lib/types';
 import { db } from '@/lib/db';
-import { formatRupiah, formatNominal, parseNominal, formatWaktu } from '@/lib/utils';
+import { formatRupiah, formatNominal, parseNominal, formatWaktu, getTodayDateString } from '@/lib/utils';
 
 interface BukuTabunganModalProps {
   karyawan: Karyawan;
@@ -47,9 +47,12 @@ export default function BukuTabunganModal({
   const [tarikKeperluan, setTarikKeperluan] = useState<string>('Pencairan Gaji ke Rekening / Tunai');
 
   // State Koreksi & Input Manual (Upah Masuk, Kasbon, Atur Saldo Langsung)
+  const upahHarianDefault = Number(karyawan.gaji_harian) || (karyawan.gaji_pokok ? Math.round(karyawan.gaji_pokok / 6) : 100000);
   const [isAdjustOpen, setIsAdjustOpen] = useState<boolean>(false);
   const [adjustType, setAdjustType] = useState<'tambah_upah' | 'tambah_kasbon' | 'set_saldo'>('tambah_upah');
   const [adjustNominal, setAdjustNominal] = useState<number>(0);
+  const [adjustHariCount, setAdjustHariCount] = useState<number>(1);
+  const [adjustTanggal, setAdjustTanggal] = useState<string>(getTodayDateString());
   const [adjustTargetSaldo, setAdjustTargetSaldo] = useState<number>(0);
   const [adjustKategori, setAdjustKategori] = useState<string>('upah_hadir');
   const [adjustKeterangan, setAdjustKeterangan] = useState<string>('');
@@ -173,7 +176,12 @@ export default function BukuTabunganModal({
     try {
       if (adjustType === 'tambah_upah') {
         if (adjustNominal <= 0) throw new Error('Nominal uang masuk harus lebih dari Rp 0');
-        const ket = adjustKeterangan.trim() || 'Penambahan Upah / Hak Gaji Masuk';
+        const baseKet = adjustKeterangan.trim() || 'Penambahan Upah / Hak Gaji Masuk';
+        const hariTag =
+          adjustKategori === 'upah_hadir' && adjustHariCount > 0
+            ? ` [HARI:+${adjustHariCount}]`
+            : '';
+        const ket = `${baseKet}${hariTag}`;
         await db.setorTabunganKaryawan(
           karyawan.id,
           adjustNominal,
@@ -181,10 +189,14 @@ export default function BukuTabunganModal({
           'Pak Agan (Owner)',
           {
             kategori: (adjustKategori as any) || 'upah_hadir',
-            tanggal: new Date().toISOString().slice(0, 10),
+            tanggal: adjustTanggal || getTodayDateString(),
           }
         );
-        setSuccessMsg(`Berhasil menambahkan upah masuk sebesar ${formatRupiah(adjustNominal)}!`);
+        setSuccessMsg(
+          adjustKategori === 'upah_hadir' && adjustHariCount > 0
+            ? `Berhasil menambahkan upah masuk ${formatRupiah(adjustNominal)} (+${adjustHariCount} Hari Hadir di Rekap Gaji)!`
+            : `Berhasil menambahkan upah masuk sebesar ${formatRupiah(adjustNominal)}!`
+        );
       } else if (adjustType === 'tambah_kasbon') {
         if (adjustNominal <= 0) throw new Error('Nominal kasbon harus lebih dari Rp 0');
         const ket = adjustKeterangan.trim() || 'Pengambilan Kasbon Staf';
@@ -701,8 +713,19 @@ export default function BukuTabunganModal({
                       <input
                         type="text"
                         value={adjustNominal === 0 ? '' : formatNominal(adjustNominal)}
-                        onChange={(e) => setAdjustNominal(parseNominal(e.target.value))}
-                        placeholder="Contoh: 35.000"
+                        onChange={(e) => {
+                          const val = parseNominal(e.target.value);
+                          setAdjustNominal(val);
+                          if (adjustKategori === 'upah_hadir' && val > 0 && upahHarianDefault > 0) {
+                            const est = val >= upahHarianDefault * 0.75
+                              ? Math.max(1, Math.round((val / upahHarianDefault) * 2) / 2)
+                              : val >= upahHarianDefault * 0.3
+                              ? 0.5
+                              : 0;
+                            setAdjustHariCount(est);
+                          }
+                        }}
+                        placeholder={`Contoh: ${formatNominal(upahHarianDefault)}`}
                         className="w-full px-3 py-2 bg-white rounded-xl border border-slate-300 font-mono font-black text-sm text-slate-900 focus:outline-none focus:border-emerald-600"
                         required
                       />
@@ -721,6 +744,47 @@ export default function BukuTabunganModal({
                       </select>
                     </div>
                   </div>
+                  {adjustKategori === 'upah_hadir' && (
+                    <div className="p-2.5 rounded-xl bg-white border border-emerald-200 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-emerald-900">
+                          Tambah Hitungan Hari Hadir (Ikut Nambah di Rekap Gaji):
+                        </span>
+                        <input
+                          type="date"
+                          value={adjustTanggal}
+                          onChange={(e) => setAdjustTanggal(e.target.value)}
+                          className="px-2 py-1 rounded-lg border border-slate-200 font-mono text-[11px] font-bold text-slate-800"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[
+                          { label: '+1 Hari (Full)', days: 1, nom: upahHarianDefault },
+                          { label: '+½ Hari', days: 0.5, nom: Math.round(upahHarianDefault * 0.5) },
+                          { label: '+2 Hari', days: 2, nom: upahHarianDefault * 2 },
+                          { label: '0 Hari (Nominal Saja)', days: 0, nom: null },
+                        ].map((opt) => (
+                          <button
+                            key={opt.days}
+                            type="button"
+                            onClick={() => {
+                              setAdjustHariCount(opt.days);
+                              if (opt.nom !== null) {
+                                setAdjustNominal(opt.nom);
+                              }
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold border transition cursor-pointer ${
+                              adjustHariCount === opt.days
+                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-emerald-50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <div className="space-y-1">
                     <label className="font-bold text-slate-700 text-xs block">Keterangan / Alasan:</label>
                     <input
@@ -964,8 +1028,21 @@ export default function BukuTabunganModal({
                           )}
                         </div>
                         <div className="space-y-0.5">
-                          <div className={`font-extrabold text-xs flex items-center gap-1.5 ${isResetAudit ? 'text-amber-950' : 'text-slate-900'}`}>
-                            <span>{item.keterangan.replace('[RESET AUDIT] ', '')}</span>
+                          <div className={`font-extrabold text-xs flex flex-wrap items-center gap-1.5 ${isResetAudit ? 'text-amber-950' : 'text-slate-900'}`}>
+                            <span>
+                              {item.keterangan
+                                .replace('[RESET AUDIT] ', '')
+                                .replace(/\s*\[HARI:\+?([0-9]+(?:\.[0-9]+)?)\]/i, '')}
+                            </span>
+                            {(() => {
+                              const hMatch = item.keterangan.match(/\[HARI:\+?([0-9]+(?:\.[0-9]+)?)\]/i);
+                              if (!hMatch) return null;
+                              return (
+                                <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-emerald-800 text-[8.5px] font-black uppercase">
+                                  +{hMatch[1]} Hari
+                                </span>
+                              );
+                            })()}
                             {isResetAudit && (
                               <span className="px-1.5 py-0.2 rounded-full bg-amber-200/80 text-amber-900 text-[8.5px] font-black uppercase">
                                 Jejak Reset

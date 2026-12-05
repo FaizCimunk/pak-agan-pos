@@ -31,9 +31,10 @@ import {
   Shift,
   FixedCostHarianCabang,
   PembayaranFixedCostBulanan,
-  RekapPenjualanHarian
+  RekapPenjualanHarian,
+  TabunganKaryawanItem
 } from '@/lib/types';
-import { db, isBranchMatch, isAbsensiApproved, isKaryawanMarkedDeleted } from '@/lib/db';
+import { db, isBranchMatch, isAbsensiApproved, isKaryawanMarkedDeleted, getKaryawanUuid } from '@/lib/db';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { formatRupiah, formatNominal, parseNominal, formatWaktu, formatTanggalId, generateWhatsAppPayrollSlipLink, formatKaryawanRole, getTodayDateString, toWibDateString, getShiftOperationalDate, getBusinessDateForRecord, getWibMonthQueryRange, getWibDayWindowQueryRange } from '@/lib/utils';
 
@@ -104,6 +105,7 @@ export default function AdminDashboardPage() {
   const [expenseList, setExpenseList] = useState<PengeluaranKasbon[]>([]);
   const [payrollList, setPayrollList] = useState<Payroll[]>([]);
   const [absensiList, setAbsensiList] = useState<Absensi[]>([]);
+  const [tabunganLogs, setTabunganLogs] = useState<TabunganKaryawanItem[]>([]);
   const [shiftList, setShiftList] = useState<Shift[]>([]);
   const [rekapHarianList, setRekapHarianList] = useState<RekapPenjualanHarian[]>([]);
   const [shiftHistoryDateMode, setShiftHistoryDateMode] = useState<'selected' | 'all'>('selected');
@@ -328,7 +330,7 @@ export default function AdminDashboardPage() {
       const monthRange = getWibMonthQueryRange(selectedDateRef.current);
       lastLoadedMonthRef.current = monthRange.monthKey;
 
-      const [cabangs, menus, kars, trxs, expenses, payrolls, abs, fcPayments, rekapRes] = await Promise.all([
+      const [cabangs, menus, kars, trxs, expenses, payrolls, abs, fcPayments, rekapRes, tabLogs] = await Promise.all([
         db.getCabangList(),
         db.getMenuList(),
         db.getAllKaryawan(),
@@ -338,6 +340,7 @@ export default function AdminDashboardPage() {
         db.getAbsensiList(),
         db.getFixedCostPayments(),
         db.getRekapHarianList(),
+        db.getTabunganKaryawanList(),
       ]);
 
       setCabangList(cabangs);
@@ -349,6 +352,7 @@ export default function AdminDashboardPage() {
       setAbsensiList(abs);
       setFixedCostPayments(fcPayments);
       setRekapHarianList(rekapRes.list);
+      setTabunganLogs(tabLogs);
 
       const shifts = await db.getShiftList(undefined, {
         transactions: trxs,
@@ -421,16 +425,18 @@ export default function AdminDashboardPage() {
   const refreshOperationalOnly = useCallback(async () => {
     if (isRefreshingRef.current) return;
     try {
-      const [expenses, abs, fcPayments, rekapRes] = await Promise.all([
+      const [expenses, abs, fcPayments, rekapRes, tabLogs] = await Promise.all([
         db.getPengeluaranList(),
         db.getAbsensiList(),
         db.getFixedCostPayments(),
         db.getRekapHarianList(),
+        db.getTabunganKaryawanList(),
       ]);
       setExpenseList(expenses);
       setAbsensiList(abs);
       setFixedCostPayments(fcPayments);
       setRekapHarianList(rekapRes.list);
+      setTabunganLogs(tabLogs);
 
       const shifts = await db.getShiftList(undefined, {
         transactions: transaksiListRef.current,
@@ -740,6 +746,51 @@ export default function AdminDashboardPage() {
             gajiPokok += a.upah_harian_terhitung !== undefined && a.upah_harian_terhitung > 0 ? a.upah_harian_terhitung : Math.round(upahRate * 0.5);
           }
         }
+
+        // Tambahan Upah Hadir / Perbaikan Gaji manual yang diinput via Buku Dompet ikut menambah Hadir (Hari) & Gaji Kotor Hadir
+        const resetIsoKar = kar.last_reset_at || '';
+        const resetDateKar = resetIsoKar ? resetIsoKar.slice(0, 10) : '';
+        const karUuidTarget = getKaryawanUuid(kar.id);
+        const manualUpahLogs = tabunganLogs.filter(l => {
+          const isSame =
+            l.karyawan_id === kar.id ||
+            (karUuidTarget && getKaryawanUuid(l.karyawan_id) === karUuidTarget) ||
+            (l.karyawan_nama && l.karyawan_nama.toLowerCase() === kar.nama.toLowerCase());
+          if (!isSame || l.tipe !== 'setor') return false;
+          const ket = l.keterangan || '';
+          if (ket.includes('[RESET AUDIT]')) return false;
+          const isManualUpah =
+            l.kategori === 'upah_hadir' &&
+            !l.ref_id &&
+            !ket.includes('[ABS:') &&
+            !ket.toLowerCase().includes('upah hadir presensi');
+          if (!isManualUpah) return false;
+          const lDate = l.tanggal || (l.created_at ? l.created_at.slice(0, 10) : '');
+          if (resetIsoKar && l.created_at && l.created_at <= resetIsoKar) return false;
+          if (resetDateKar && lDate && lDate < resetDateKar) return false;
+          if (startBound) {
+            if (lDate && lDate < startBound) return false;
+          } else if (lastPaidDate) {
+            if (lDate && lDate <= lastPaidDate) return false;
+          }
+          return !endBound || !lDate || lDate <= endBound;
+        });
+
+        for (const l of manualUpahLogs) {
+          const nom = Number(l.nominal || 0);
+          if (nom <= 0) continue;
+          gajiPokok += nom;
+          const ket = l.keterangan || '';
+          const dayMatch = ket.match(/\[HARI:\+?([0-9]+(?:\.[0-9]+)?)\]/i);
+          if (dayMatch) {
+            totalDays += Number(dayMatch[1]) || 0;
+          } else if (upahRate > 0) {
+            const est = nom >= upahRate * 0.75
+              ? Math.max(1, Math.round((nom / upahRate) * 2) / 2)
+              : 0.5;
+            totalDays += est;
+          }
+        }
         const staffPresence = totalDays;
         // Tidak ada pemotongan menabung di muka; sisa gaji yg belum ditransfer otomatis masuk Saldo Simpanan
         const gajiBersih = Math.max(0, gajiPokok - totalKasbon);
@@ -779,7 +830,7 @@ export default function AdminDashboardPage() {
 
         return draft;
       });
-  }, [karyawanList, cabangList, expenseList, absensiList, payrollList, payrollStartDate, payrollEndDate, payrollMonth, payrollYear, payrollBranchFilter, payrollDateLabel]);
+  }, [karyawanList, cabangList, expenseList, absensiList, payrollList, tabunganLogs, payrollStartDate, payrollEndDate, payrollMonth, payrollYear, payrollBranchFilter, payrollDateLabel]);
 
   const handleLockPayroll = async () => {
     const confirmLock = confirm(
