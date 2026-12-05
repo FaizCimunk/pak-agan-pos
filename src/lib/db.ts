@@ -162,7 +162,16 @@ function isNavigatorOffline(): boolean {
 }
 
 function isDuplicatePgError(err: unknown): boolean {
-  return Boolean(err && typeof err === 'object' && (err as { code?: string }).code === '23505');
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: string }).code || '');
+  const msg = String((err as { message?: string }).message || '').toLowerCase();
+  return (
+    code === '23505' ||
+    code === '409' ||
+    msg.includes('unique constraint') ||
+    msg.includes('sqlite_constraint') ||
+    msg.includes('duplicate')
+  );
 }
 
 function isMissingRelationError(err: unknown): boolean {
@@ -5735,8 +5744,8 @@ export class PosDatabase {
         window.dispatchEvent(new Event('pak_agan_db_updated'));
       }
 
-      const [remOps, remTrxs] = await Promise.all([getPendingOps(), getPendingTransactions()]);
-      return { syncedCount, remainingCount: remOps.length + remTrxs.length };
+      const [remOps] = await Promise.all([getPendingOps()]);
+      return { syncedCount, remainingCount: remOps.length };
     };
 
     this.offlineSyncInFlight = runner().finally(() => {

@@ -401,19 +401,6 @@ export default function PosHeader({
             )}
 
             <div className="flex items-center space-x-1 shrink-0">
-              {pendingSyncCount > 0 && (
-                <button
-                  type="button"
-                  onClick={checkAndSync}
-                  disabled={isSyncing || !isOnline}
-                  className="flex items-center gap-0.5 px-1.5 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-black"
-                  title="Sinkronkan antrean tutup shift/belanja ke server"
-                >
-                  <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
-                  <span>{pendingSyncCount}</span>
-                </button>
-              )}
-
               {onToggleOrientation && (
                 <button
                   type="button"
@@ -456,35 +443,13 @@ export default function PosHeader({
 
         </div>
 
-        {/* Slim Offline / Pending Sync Notice Banner */}
-        {(!isOnline || pendingSyncCount > 0) && (
-          <div
-            className={`px-4 py-1 text-[11px] font-bold flex items-center justify-center gap-2 border-t ${
-              !isOnline
-                ? 'bg-rose-50 text-rose-800 border-rose-200'
-                : 'bg-amber-50 text-amber-800 border-amber-200'
-            }`}
-          >
-            {!isOnline ? (
-              <>
-                <WifiOff className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  Mode Offline Aktif — Data tetap aman tersimpan lokal{pendingSyncCount > 0 ? ` (${pendingSyncCount} menunggu sinkronisasi)` : ''} &amp; otomatis terkirim saat internet nyala.
-                </span>
-              </>
-            ) : (
-              <>
-                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
-                <button
-                  type="button"
-                  onClick={checkAndSync}
-                  disabled={isSyncing}
-                  className="underline font-extrabold cursor-pointer text-left"
-                >
-                  Mode Online — {pendingSyncCount} antrean tutup shift/belanja siap dikirim (Ketuk untuk kirim sekarang)
-                </button>
-              </>
-            )}
+        {/* Slim Offline Notice Banner (hanya tampil saat internet benar-benar terputus, tidak ada banner kuning yang mengganggu) */}
+        {!isOnline && (
+          <div className="px-4 py-1 text-[11px] font-bold flex items-center justify-center gap-2 border-t bg-rose-50 text-rose-800 border-rose-200">
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              Mode Offline Aktif — Transaksi tetap aman tersimpan di memori HP{pendingSyncCount > 0 ? ` (${pendingSyncCount} antrean siap dikirim saat online)` : ''}.
+            </span>
           </div>
         )}
 
