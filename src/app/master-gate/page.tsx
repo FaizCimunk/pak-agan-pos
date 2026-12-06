@@ -36,10 +36,6 @@ export default function MasterGatePage() {
   // Authenticated Master Session State
   const [isMasterAuthenticated, setIsMasterAuthenticated] = useState<boolean>(false);
 
-  // GPS Telemetry State (Matching Abdi Membangun Master Gate)
-  const [gpsStatus, setGpsStatus] = useState<'idle' | 'requesting' | 'granted' | 'denied'>('requesting');
-  const [gps, setGps] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
-
   // Owner Password Management State (For Master Command Center)
   const [ownerUsername, setOwnerUsername] = useState<string>('pakagan');
   const [ownerPassword, setOwnerPassword] = useState<string>('1234');
@@ -48,36 +44,7 @@ export default function MasterGatePage() {
   const [ownerSuccess, setOwnerSuccess] = useState<string>('');
   const [ownerError, setOwnerError] = useState<string>('');
 
-  const fetchGpsCoordinates = (): Promise<{ lat: number; lng: number; accuracy: number } | null> => {
-    return new Promise((resolve) => {
-      if (typeof window === 'undefined' || !('geolocation' in navigator)) {
-        setGpsStatus('denied');
-        return resolve(null);
-      }
-      setGpsStatus('requesting');
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const coords = {
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            accuracy: Math.round(pos.coords.accuracy),
-          };
-          setGps(coords);
-          setGpsStatus('granted');
-          resolve(coords);
-        },
-        () => {
-          setGpsStatus('denied');
-          resolve(null);
-        },
-        { enableHighAccuracy: true, timeout: 6000, maximumAge: 0 }
-      );
-    });
-  };
-
   useEffect(() => {
-    fetchGpsCoordinates();
-
     // Check if master session already exists in current tab
     if (typeof window !== 'undefined') {
       const isAuth = sessionStorage.getItem('pakagan_master_root_authenticated') === 'true';
@@ -321,29 +288,7 @@ export default function MasterGatePage() {
                   </div>
                 </div>
 
-                {/* Status Sensor Satelit GPS (Persis Screenshot) */}
-                <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono">
-                  {gpsStatus === 'granted' && gps ? (
-                    <div className="flex items-center justify-between text-emerald-400">
-                      <span className="flex items-center gap-1.5 font-bold">
-                        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                        <span>🎯 Satelit Terkunci ({gps.lat.toFixed(4)}, {gps.lng.toFixed(4)})</span>
-                      </span>
-                      <span className="text-[10px] text-emerald-300/80 bg-emerald-500/10 border border-emerald-500/30 px-1.5 py-0.5 rounded">
-                        ±{gps.accuracy}m
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2 text-amber-300">
-                      <div className="w-3.5 h-3.5 border-2 border-amber-400 border-t-transparent rounded-full animate-spin flex-shrink-0" />
-                      <span className="text-[11px] leading-tight">
-                        Menghubungkan satelit GPS... Klik <strong>&quot;Izinkan / Allow&quot;</strong> pada jendela izin lokasi browser agar titik rumah/jalan terdeteksi akurat di peta.
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Tombol Hijau Persis Screenshot */}
+                {/* Tombol Masuk Master */}
                 <button
                   type="submit"
                   disabled={loading}
