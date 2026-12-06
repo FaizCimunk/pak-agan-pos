@@ -19,7 +19,6 @@ import {
   LogOut,
   Store,
   UserCheck,
-  Trash2,
   Printer,
   RotateCcw,
 } from 'lucide-react';
@@ -56,9 +55,8 @@ export default function MasterDashboardPage() {
   const [editKasirPassword, setEditKasirPassword] = useState<string>('');
   const [savingCabang, setSavingCabang] = useState<boolean>(false);
 
-  // Utilitas Ringan & Pembersihan
+  // Utilitas Ringan
   const [syncingData, setSyncingData] = useState<boolean>(false);
-  const [cleaningD1, setCleaningD1] = useState<boolean>(false);
   const [utilNotice, setUtilNotice] = useState<string | null>(null);
 
   const loadInitialData = async (forceCloud = false) => {
@@ -202,43 +200,6 @@ export default function MasterDashboardPage() {
     window.print();
   };
 
-  const handleCleanupOldDataD1 = async () => {
-    const ok = window.confirm(
-      'BERSIHKAN DATA OPERASIONAL LAMA (> 30 HARI) DI D1?\n\n' +
-        '• Yang dibersihkan: data mentah absensi, belanja selesai & shift lama > 30 hari.\n' +
-        '• Rekap penjualan bulanan, gaji (payroll), fixed cost, menu, cabang & staf TETAP AMAN.\n\nLanjutkan?'
-    );
-    if (!ok) return;
-
-    setCleaningD1(true);
-    setUtilNotice(null);
-    try {
-      const d1Base = (process.env.NEXT_PUBLIC_D1_API_URL || 'https://pak-agan-pos-api.serabibawel.workers.dev').replace(/\/+$/, '');
-      const res = await fetch(`${d1Base}/admin/cleanup-old-data`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirm: true, retentionDays: 30 }),
-      });
-      const json = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        message?: string;
-        deletedAbsensi?: number;
-        deletedExpenses?: number;
-        deletedShifts?: number;
-      };
-      if (!res.ok || !json.ok) {
-        throw new Error(json?.message || 'Gagal membersihkan data lama di D1.');
-      }
-      setUtilNotice(
-        `Pembersihan D1 (> 30 hari) selesai: ${json.deletedAbsensi || 0} absensi, ${json.deletedExpenses || 0} belanja, & ${json.deletedShifts || 0} shift lama dibersihkan.`
-      );
-    } catch (err: any) {
-      setUtilNotice(`Gagal pembersihan D1: ${err?.message || 'Cek koneksi internet'}`);
-    } finally {
-      setCleaningD1(false);
-    }
-  };
-
   const handleRestartAppCache = async () => {
     if (typeof window === 'undefined') return;
     const ok = window.confirm(
@@ -298,7 +259,7 @@ export default function MasterDashboardPage() {
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 font-mono truncate">
-                Ganti Sandi Owner, Gembok Kasir 10 Cabang, Cetak PDF &amp; Pembersihan
+                Ganti Sandi Owner, Gembok Kasir 10 Cabang, Cetak PDF &amp; Restart Cache
               </p>
             </div>
           </div>
@@ -509,15 +470,15 @@ export default function MasterDashboardPage() {
           </form>
         </div>
 
-        {/* 3. UTILITAS PDF, SINKRON MANUAL, PEMBERSIHAN D1 & RESTART CACHE */}
+        {/* 3. UTILITAS PDF, SINKRON MANUAL & RESTART CACHE */}
         <div className="bg-slate-900/85 border border-slate-800 rounded-3xl p-5 sm:p-6 backdrop-blur-xl shadow-xl space-y-4 print:hidden">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
             <div>
               <h3 className="text-base font-bold text-white font-mono">
-                Download PDF, Pembersihan D1 &amp; Restart Cache Aman
+                Download PDF, Sinkron &amp; Restart Cache Aman
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Download laporan akses ke PDF tanpa menyedot server, bersihkan data operasional &gt; 30 hari, atau segarkan cache aplikasi.
+                Download laporan akses ke PDF tanpa menyedot server, sinkron data cabang, atau segarkan cache browser tanpa menghapus data D1.
               </p>
             </div>
           </div>
@@ -550,18 +511,8 @@ export default function MasterDashboardPage() {
 
             <button
               type="button"
-              onClick={handleCleanupOldDataD1}
-              disabled={cleaningD1}
-              className="px-4 py-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-50 text-rose-300 border border-rose-500/40 font-mono font-bold text-xs inline-flex items-center gap-2 cursor-pointer"
-            >
-              <Trash2 className="w-4 h-4" />
-              <span>{cleaningD1 ? 'Membersihkan...' : 'Hapus Data Lama (> 30 Hari)'}</span>
-            </button>
-
-            <button
-              type="button"
               onClick={handleRestartAppCache}
-              className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 font-mono font-bold text-xs inline-flex items-center gap-2 cursor-pointer ml-auto"
+              className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 font-mono font-bold text-xs inline-flex items-center gap-2 cursor-pointer sm:ml-auto"
             >
               <RotateCcw className="w-4 h-4" />
               <span>Restart Cache Browser</span>
