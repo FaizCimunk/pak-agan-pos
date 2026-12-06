@@ -425,8 +425,8 @@ SELECT cron.schedule('pakagan-auto-archive-90d', '0 21 * * 6', $$SELECT archive_
       return;
     }
 
-    if (!cleanPassword || cleanPassword.length < 3) {
-      setOwnerError('Sandi minimal 3 karakter.');
+    if (!cleanPassword || cleanPassword.length < 6) {
+      setOwnerError('Password / Sandi Owner minimal 6 karakter agar terenkripsi aman di server.');
       setSavingOwner(false);
       return;
     }
@@ -761,14 +761,14 @@ SELECT cron.schedule('pakagan-auto-archive-90d', '0 21 * * 6', $$SELECT archive_
                     <button
                       type="button"
                       onClick={() => {
-                        const rand = Math.floor(1000 + Math.random() * 9000);
+                        const rand = Math.floor(100000 + Math.random() * 900000);
                         setOwnerPassword(String(rand));
                         setShowOwnerPassword(true);
                       }}
                       className="text-[10px] font-mono text-amber-400 hover:underline cursor-pointer inline-flex items-center gap-1"
                     >
                       <Sparkles className="w-3 h-3" />
-                      <span>PIN 4-Angka</span>
+                      <span>PIN 6-Angka</span>
                     </button>
                     <span className="text-slate-600">|</span>
                     <button
@@ -827,7 +827,7 @@ SELECT cron.schedule('pakagan-auto-archive-90d', '0 21 * * 6', $$SELECT archive_
 
             <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-slate-800/80">
               <span className="text-[11px] font-mono text-slate-400">
-                🔒 Perubahan tersinkronisasi otomatis ke Database Supabase &amp; LocalStorage.
+                🔒 Tersinkronisasi aman (PBKDF2-SHA256) ke Cloudflare D1 &amp; LocalStorage.
               </span>
 
               <button

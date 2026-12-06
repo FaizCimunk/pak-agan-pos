@@ -1665,6 +1665,28 @@ export class PosDatabase {
             throw new Error(error.message || 'Gagal menyimpan pembaruan akun staf ke server.');
           }
         }
+        const ownerPassToSync = (activeSecret || updatedTarget.password_plain || '').trim();
+        if (updatedTarget.role === 'owner' && (activeSecret || normalizedNewUsername)) {
+          if (ownerPassToSync.length < 6) {
+            throw new Error('Password Owner minimal 6 karakter agar dapat dikunci aman di server D1.');
+          }
+          const d1Base = (process.env.NEXT_PUBLIC_D1_API_URL || 'https://pak-agan-pos-api.serabibawel.workers.dev').replace(/\/+$/, '');
+          const authRes = await withQueryTimeout(
+            fetch(`${d1Base}/auth/admin-password`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                username: (updatedTarget.username || 'pakagan').toLowerCase().trim(),
+                newPassword: ownerPassToSync,
+              }),
+            }),
+            10000
+          );
+          if (!authRes.ok) {
+            const errBody = (await authRes.json().catch(() => null)) as { message?: string } | null;
+            throw new Error(errBody?.message || 'Gagal menyimpan hash sandi Owner di server D1.');
+          }
+        }
       } catch (e: any) {
         saveLocal(STORAGE_KEYS.KARYAWAN, prevSnapshot);
         throw new Error(e?.message || 'Gagal menyinkronkan akun staf ke server.');
