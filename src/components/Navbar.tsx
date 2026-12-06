@@ -73,15 +73,17 @@ export default function Navbar({
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('pak_agan_offline_queue_updated', checkPending);
+    window.addEventListener('pak_agan_db_updated', checkPending);
 
-    // Initial pending check
+    // Initial pending check (tanpa polling interval)
     checkPending();
-    const interval = setInterval(checkPending, 5000);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
-      clearInterval(interval);
+      window.removeEventListener('pak_agan_offline_queue_updated', checkPending);
+      window.removeEventListener('pak_agan_db_updated', checkPending);
     };
   }, []);
 

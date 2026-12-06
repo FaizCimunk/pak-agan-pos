@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pak-agan-pos-shell-v5';
+const CACHE_NAME = 'pak-agan-pos-shell-v6';
 const APP_SHELL_ROUTES = [
   '/',
   '/pos',

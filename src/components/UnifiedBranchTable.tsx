@@ -301,14 +301,16 @@ export default function UnifiedBranchTable({
                     
                     {/* KOLOM 1: IDENTITAS CABANG & AKSES KASIR TOKO */}
                     <td className="py-3.5 px-3.5 align-top min-w-[210px]">
-                      <div className="flex items-center space-x-1.5">
+                      <div className="flex items-center space-x-1.5 flex-wrap gap-y-1">
                         <span className="font-mono font-black text-xs text-brand-dark bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200">
                           #{cbg.nomor} • {cbg.kode}
                         </span>
-                        <span className={`inline-flex items-center px-2 py-0.2 rounded-full text-[9px] font-extrabold ${
-                          cbg.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'
+                        <span className={`inline-flex items-center px-2 py-0.2 rounded-full text-[9px] font-black border ${
+                          cbg.status_toko === 'LIVE'
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
                         }`}>
-                          {cbg.is_active ? '● Aktif' : '○ Tutup'}
+                          {cbg.status_toko === 'LIVE' ? '● LIVE' : '○ TUTUP'}
                         </span>
                       </div>
 

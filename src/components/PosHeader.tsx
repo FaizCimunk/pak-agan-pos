@@ -44,6 +44,7 @@ interface PosHeaderProps {
   onOpenBillsClick?: () => void;
   openBillsCount?: number;
   onRecentReceiptsClick?: () => void;
+  onSyncClick?: () => Promise<void> | void;
   orientationMode?: 'portrait' | 'landscape';
   onToggleOrientation?: () => void;
   orientationFeedback?: string | null;
@@ -62,6 +63,7 @@ export default function PosHeader({
   onOpenBillsClick,
   openBillsCount = 0,
   onRecentReceiptsClick,
+  onSyncClick,
   orientationMode = 'portrait',
   onToggleOrientation,
   orientationFeedback = null,
@@ -104,18 +106,18 @@ export default function PosHeader({
     window.addEventListener('offline', handleOffline);
     window.addEventListener('pak_agan_offline_queue_updated', checkPending);
     window.addEventListener('pak_agan_db_updated', handleDbUpdated);
+    window.addEventListener('pak_agan_db_updated', checkPending);
     window.addEventListener('pak_agan_printer_status', handlePrinterStatus);
 
     checkPending();
-    const interval = setInterval(checkPending, 5000);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('pak_agan_offline_queue_updated', checkPending);
       window.removeEventListener('pak_agan_db_updated', handleDbUpdated);
+      window.removeEventListener('pak_agan_db_updated', checkPending);
       window.removeEventListener('pak_agan_printer_status', handlePrinterStatus);
-      clearInterval(interval);
     };
   }, []);
 
@@ -132,7 +134,11 @@ export default function PosHeader({
     if (isStandaloneOfflineMode()) return;
     setIsSyncing(true);
     try {
-      await db.syncAllOfflineQueues();
+      if (onSyncClick) {
+        await onSyncClick();
+      } else {
+        await db.syncAllOfflineQueues();
+      }
       await checkPending();
     } finally {
       setIsSyncing(false);
@@ -168,38 +174,15 @@ export default function PosHeader({
 
   const handleForceRefresh = async () => {
     if (typeof window === 'undefined') return;
-    // ANTI LAYAR PUTIH: Jangan pernah hapus cache / unregister SW saat offline atau Mode Kasir Offline Penuh!
+    // Refresh biasa TIDAK membuang cache & TIDAK menarik ulang D1 (hemat kuota D1 & anti layar putih).
+    window.dispatchEvent(new Event('pak_agan_db_updated'));
     if (standaloneOffline || !navigator.onLine) {
-      window.dispatchEvent(new Event('pak_agan_db_updated'));
       alert(
         standaloneOffline
-          ? 'Mode Kasir Offline Penuh Aktif: Data & layar kasir dijalankan aman dari memori perangkat tanpa memutus cache aplikasi.'
-          : 'Koneksi sedang terputus: Cache aplikasi dipertahankan agar layar kasir tidak error putih saat offline.'
+          ? 'Mode Kasir Offline Penuh Aktif: Layar & data kasir disegarkan langsung dari memori HP.'
+          : 'Sedang offline: Layar disegarkan aman dari memori HP.'
       );
       return;
-    }
-
-    // Pastikan server benar-benar merespons dulu sebelum membersihkan cache versi lama
-    try {
-      const probe = await fetch('/manifest.json', { cache: 'no-store' });
-      if (!probe.ok) {
-        window.dispatchEvent(new Event('pak_agan_db_updated'));
-        alert('Server sedang sibuk / penuh. Cache lokal dipertahankan agar kasir tetap jalan lancar.');
-        return;
-      }
-    } catch {
-      window.dispatchEvent(new Event('pak_agan_db_updated'));
-      alert('Server tidak merespons. Cache lokal dipertahankan agar kasir tetap aman tanpa layar putih.');
-      return;
-    }
-
-    if ('caches' in window) {
-      const names = await caches.keys();
-      await Promise.all(names.map((name) => caches.delete(name)));
-    }
-    if ('serviceWorker' in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map((reg) => reg.unregister()));
     }
     window.location.reload();
   };
@@ -316,16 +299,20 @@ export default function PosHeader({
               className={`px-2 py-1.5 rounded-xl border text-[11px] font-extrabold flex items-center gap-1 shrink-0 ${
                 standaloneOffline
                   ? 'bg-amber-50 text-amber-800 border-amber-300'
+                  : pendingSyncCount > 0
+                  ? 'bg-amber-50 text-amber-800 border-amber-300'
                   : isOnline 
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200' 
-                  : 'bg-rose-50 text-rose-700 border-rose-200 animate-pulse'
+                  : 'bg-rose-50 text-rose-700 border-rose-200'
               }`}
               title={
                 standaloneOffline
                   ? 'Mode Offline Penuh (Terpisah — 0 Kirim Data ke Server, Rekap via WA Owner)'
+                  : pendingSyncCount > 0
+                  ? `Tersimpan di HP (${pendingSyncCount} data menunggu kirim ke server D1)`
                   : isOnline
-                  ? 'Koneksi Online (Sinkronisasi Cloud Aktif)'
-                  : 'Koneksi Terputus (Mode Offline — Data Disimpan Lokal)'
+                  ? 'Tersinkron dengan Server D1'
+                  : 'Tersimpan di HP (Sedang Offline — akan dikirim saat Sinkron / online)'
               }
             >
               {standaloneOffline ? (
@@ -333,24 +320,42 @@ export default function PosHeader({
                   <WifiOff className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                   <span className="hidden md:inline">Offline Lokal</span>
                 </>
+              ) : pendingSyncCount > 0 ? (
+                <>
+                  <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="hidden md:inline">Menunggu Kirim ({pendingSyncCount})</span>
+                </>
               ) : isOnline ? (
                 <>
                   <Wifi className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span className="hidden md:inline">Online</span>
+                  <span className="hidden md:inline">Tersinkron</span>
                 </>
               ) : (
                 <>
                   <WifiOff className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                  <span className="hidden md:inline">Offline</span>
+                  <span className="hidden md:inline">Tersimpan di HP</span>
                 </>
               )}
             </div>
+
+            {onSyncClick && !standaloneOffline && (
+              <button
+                type="button"
+                onClick={checkAndSync}
+                disabled={isSyncing}
+                className="p-1.5 sm:px-2.5 rounded-xl text-xs font-extrabold border transition-all flex items-center space-x-1 shrink-0 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200 btn-tactile cursor-pointer disabled:opacity-60"
+                title="Sinkronkan antrean & tarik menu cabang terbaru (jeda 15 detik agar hemat kuota D1)"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span className="hidden lg:inline text-[11px]">{isSyncing ? 'Sinkron...' : 'Sinkron'}</span>
+              </button>
+            )}
 
             <button
               type="button"
               onClick={handleForceRefresh}
               className="p-1.5 sm:px-2 rounded-xl text-xs font-bold border transition-all flex items-center space-x-1 shrink-0 bg-slate-50 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 border-slate-200 hover:border-emerald-200 btn-tactile cursor-pointer"
-              title="Perbarui Data & Layar Kasir (Versi Terbaru)"
+              title="Refresh tampilan kasir dari memori HP (tanpa membebani kuota D1)"
             >
               <RotateCw className="w-3.5 h-3.5" />
               <span className="hidden xl:inline text-[11px]">Segarkan</span>
@@ -813,7 +818,34 @@ export default function PosHeader({
                   </div>
                 </button>
 
-                {/* Tile 5: Segarkan Layar & Bersihkan Cache */}
+                {/* Tile 5: Sinkron Pusat & Segarkan Layar */}
+                {onSyncClick && !standaloneOffline && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      void checkAndSync();
+                    }}
+                    disabled={isSyncing}
+                    className="flex items-center p-2.5 sm:p-3 rounded-xl sm:rounded-2xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-left transition-all btn-tactile group shadow-2xs"
+                  >
+                    <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0 mr-2.5 shadow-xs">
+                      <RefreshCw className={`w-4 h-4 sm:w-4.5 sm:h-4.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-1 mb-0.5">
+                        <span className="font-black text-emerald-950 text-xs sm:text-sm truncate">Sinkron Server D1</span>
+                        <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-emerald-200/80 text-emerald-900 border border-emerald-300 shrink-0">
+                          {pendingSyncCount > 0 ? `${pendingSyncCount} Antre` : 'Jeda 15d'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-900/80 font-normal leading-tight line-clamp-1">
+                        Kirim antrean &amp; tarik menu terbaru cabang ini dari D1.
+                      </p>
+                    </div>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -829,11 +861,11 @@ export default function PosHeader({
                     <div className="flex items-center justify-between gap-1 mb-0.5">
                       <span className="font-black text-slate-900 text-xs sm:text-sm truncate">Segarkan Layar POS</span>
                       <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-700 border border-slate-300 shrink-0">
-                        Versi Baru
+                        Lokal HP
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 font-normal leading-tight line-clamp-1">
-                      Muat ulang tampilan kasir versi terbaru &amp; bersihkan cache lawas.
+                      Muat ulang tampilan kasir tanpa menarik ulang server D1.
                     </p>
                   </div>
                 </button>

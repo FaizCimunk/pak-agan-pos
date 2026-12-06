@@ -34,7 +34,17 @@ import {
   RekapPenjualanHarian,
   TabunganKaryawanItem
 } from '@/lib/types';
-import { db, isBranchMatch, isAbsensiApproved, isKaryawanMarkedDeleted, getKaryawanUuid } from '@/lib/db';
+import {
+  db,
+  isBranchMatch,
+  isAbsensiApproved,
+  isKaryawanMarkedDeleted,
+  getKaryawanUuid,
+  hasSessionPulled,
+  markSessionPulled,
+  canRunManualSync,
+  recordManualSync,
+} from '@/lib/db';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { formatRupiah, formatNominal, parseNominal, formatWaktu, formatTanggalId, generateWhatsAppPayrollSlipLink, formatKaryawanRole, getTodayDateString, toWibDateString, getShiftOperationalDate, getBusinessDateForRecord, getWibMonthQueryRange, getWibDayWindowQueryRange } from '@/lib/utils';
 
@@ -319,8 +329,8 @@ export default function AdminDashboardPage() {
     []
   );
 
-  // Load All Master Data (tarik transaksi sesuai bulan terpilih tanpa limit 500 + Rekap Harian Abadi)
-  const refreshAllData = useCallback(async () => {
+  // Load Data Admin (Aturan Sekali Tarik Per Sesi + Hemat Kuota D1: tanpa menarik ribuan struk transaksi harian)
+  const refreshAllData = useCallback(async (forceCloud: boolean = false) => {
     if (isRefreshingRef.current) {
       queuedRefreshRef.current = true;
       return;
@@ -330,17 +340,21 @@ export default function AdminDashboardPage() {
       const monthRange = getWibMonthQueryRange(selectedDateRef.current);
       lastLoadedMonthRef.current = monthRange.monthKey;
 
+      const sessionScope = 'admin_master';
+      const offlineOnly = !forceCloud && hasSessionPulled(sessionScope);
+
       const [cabangs, menus, kars, trxs, expenses, payrolls, abs, fcPayments, rekapRes, tabLogs] = await Promise.all([
-        db.getCabangList(),
-        db.getMenuList(),
-        db.getAllKaryawan(),
-        db.getTransaksiList(undefined, { startIso: monthRange.startIso, endIso: monthRange.endIso }),
-        db.getPengeluaranList(),
-        db.getPayrollList(),
-        db.getAbsensiList(),
-        db.getFixedCostPayments(),
-        db.getRekapHarianList(),
-        db.getTabunganKaryawanList(),
+        db.getCabangList({ offlineOnly }),
+        db.getMenuList({ offlineOnly }),
+        db.getAllKaryawan({ offlineOnly }),
+        // Dashboard pusat fokus rekap harian & shift (tidak pernah tarik rincian struk satuan dari D1)
+        db.getTransaksiList(undefined, { startIso: monthRange.startIso, endIso: monthRange.endIso, offlineOnly: true }),
+        db.getPengeluaranList(undefined, { offlineOnly }),
+        db.getPayrollList({ offlineOnly }),
+        db.getAbsensiList(undefined, undefined, undefined, { offlineOnly }),
+        db.getFixedCostPayments(undefined, undefined, { offlineOnly }),
+        db.getRekapHarianList(undefined, undefined, { offlineOnly }),
+        db.getTabunganKaryawanList(undefined, { offlineOnly }),
       ]);
 
       setCabangList(cabangs);
@@ -359,20 +373,25 @@ export default function AdminDashboardPage() {
         expenses,
         karyawans: kars,
         cabangs,
+        offlineOnly,
       });
       setShiftList(shifts);
+
+      if (!offlineOnly && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        markSessionPulled(sessionScope);
+      }
     } catch (err) {
       console.warn('refreshAllData error:', err);
     } finally {
       isRefreshingRef.current = false;
       if (queuedRefreshRef.current) {
         queuedRefreshRef.current = false;
-        refreshAllData();
+        void refreshAllData(false);
       }
     }
   }, []);
 
-  // Refresh super-hemat khusus Penjualan & Shift: pakai delta 3 hari saat di bulan aktif (tidak tarik ratusan/ribuan nota lama berulang)
+  // Refresh Ringan Penjualan & Shift (dipanggil hanya saat berpindah bulan baru di kalender)
   const refreshSalesAndShiftData = useCallback(
     async (mode: 'live_delta' | 'full_month' = 'live_delta') => {
       if (isRefreshingRef.current) return;
@@ -386,9 +405,9 @@ export default function AdminDashboardPage() {
         lastLoadedMonthRef.current = monthRange.monthKey;
 
         const [fetchedTrxs, expenses, rekapRes] = await Promise.all([
-          db.getTransaksiList(undefined, { startIso: queryRange.startIso, endIso: queryRange.endIso }),
-          db.getPengeluaranList(),
-          db.getRekapHarianList(),
+          db.getTransaksiList(undefined, { startIso: queryRange.startIso, endIso: queryRange.endIso, offlineOnly: true }),
+          db.getPengeluaranList(undefined, { offlineOnly: true }),
+          db.getRekapHarianList(monthRange.startIso.slice(0, 10), monthRange.endIso.slice(0, 10)),
         ]);
 
         const nextTrxs = needFullMonth
@@ -402,6 +421,7 @@ export default function AdminDashboardPage() {
         const shifts = await db.getShiftList(undefined, {
           transactions: nextTrxs,
           expenses,
+          offlineOnly: true,
         });
         setShiftList(shifts);
       } catch (err) {
@@ -411,7 +431,7 @@ export default function AdminDashboardPage() {
     [mergeTransaksiWindow]
   );
 
-  // Saat Boss berpindah bulan pada pemilih tanggal, otomatis muat transaksi utuh bulan tersebut
+  // Saat Boss berpindah bulan pada pemilih tanggal, tarik rekap bulan tersebut
   const selectedMonthKey = selectedBossSummaryDate.slice(0, 7);
   useEffect(() => {
     if (lastLoadedMonthRef.current && lastLoadedMonthRef.current !== selectedMonthKey) {
@@ -419,91 +439,49 @@ export default function AdminDashboardPage() {
     }
   }, [selectedMonthKey, refreshSalesAndShiftData]);
 
-  // Sync ringan khusus Persetujuan (Presensi & Belanja), Fixed Cost, & Rekap Tutup Shift (tanpa tarik struk transaksi ribuan baris)
+  // Sync manual dengan cooldown 15 detik agar kuota D1 tidak boros
   const [manualSyncing, setManualSyncing] = useState<boolean>(false);
 
-  const refreshOperationalOnly = useCallback(async () => {
-    if (isRefreshingRef.current) return;
-    try {
-      const [expenses, abs, fcPayments, rekapRes, tabLogs] = await Promise.all([
-        db.getPengeluaranList(),
-        db.getAbsensiList(),
-        db.getFixedCostPayments(),
-        db.getRekapHarianList(),
-        db.getTabunganKaryawanList(),
-      ]);
-      setExpenseList(expenses);
-      setAbsensiList(abs);
-      setFixedCostPayments(fcPayments);
-      setRekapHarianList(rekapRes.list);
-      setTabunganLogs(tabLogs);
-
-      const shifts = await db.getShiftList(undefined, {
-        transactions: transaksiListRef.current,
-        expenses,
-      });
-      setShiftList(shifts);
-    } catch (err) {
-      console.warn('refreshOperationalOnly error:', err);
-    }
-  }, []);
-
   const handleManualSyncAdmin = async () => {
+    const gate = canRunManualSync('admin_master', 15000);
+    if (!gate.allowed) {
+      alert(`Data baru saja disinkronkan. Tunggu ${gate.remainingSeconds} detik lagi sebelum sinkron ulang (hemat kuota D1).`);
+      return;
+    }
+    recordManualSync('admin_master');
     setManualSyncing(true);
     try {
-      await refreshAllData();
+      await db.syncAllOfflineQueues();
+      await refreshAllData(true);
     } finally {
       setManualSyncing(false);
     }
   };
 
   useEffect(() => {
-    refreshAllData();
+    // Sekali tarik per sesi saat tab Admin pertama dibuka; reload biasa baca cache lokal
+    void refreshAllData(false);
 
-    const scheduleFullRefresh = () => {
+    const scheduleLocalRefresh = () => {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = setTimeout(() => {
-        refreshAllData();
-      }, 1500);
+        // Hanya segarkan state dari cache lokal HP/browser (0 query ke D1!)
+        void refreshAllData(false);
+      }, 600);
     };
 
-    const handleUpdate = () => scheduleFullRefresh();
-    const handleFocusRefresh = () => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        refreshOperationalOnly();
-      }
-    };
+    const handleUpdate = () => scheduleLocalRefresh();
 
     window.addEventListener('pak_agan_db_updated', handleUpdate);
     window.addEventListener('storage', handleUpdate);
-    window.addEventListener('focus', handleFocusRefresh);
-    document.addEventListener('visibilitychange', handleFocusRefresh);
-
-    // Sync ringan setiap 30 detik agar pengajuan Absensi & Belanja Kasir selalu riil muncul di Pusat Persetujuan (tanpa tarik struk transaksi)
-    const opInterval = setInterval(() => {
-      if (typeof document !== 'undefined') {
-        if (document.visibilityState !== 'visible') return;
-        if (document.querySelector('.fixed.inset-0.z-50')) return;
-      }
-      refreshOperationalOnly();
-    }, 30000);
 
     return () => {
       window.removeEventListener('pak_agan_db_updated', handleUpdate);
       window.removeEventListener('storage', handleUpdate);
-      window.removeEventListener('focus', handleFocusRefresh);
-      document.removeEventListener('visibilitychange', handleFocusRefresh);
-      clearInterval(opInterval);
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       if (salesTimerRef.current) clearTimeout(salesTimerRef.current);
     };
-  }, [refreshAllData, refreshOperationalOnly]);
-
-  // Saat berpindah tab (Persetujuan, Absensi, Belanja, Fix Cost, Ringkasan), segarkan data operasional terbaru dari server
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    refreshOperationalOnly();
-  }, [activeTab, isAuthenticated, refreshOperationalOnly]);
+  }, [refreshAllData]);
 
   // Filtered Transaksi
   const filteredTransaksi = useMemo(() => {
@@ -1512,10 +1490,10 @@ export default function AdminDashboardPage() {
                   onClick={handleManualSyncAdmin}
                   disabled={manualSyncing}
                   className="flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-sm text-xs font-bold transition-all btn-tactile cursor-pointer disabled:opacity-60"
-                  title="Tarik data Persetujuan Absensi, Belanja, Fixed Cost, & Rekap Tutup Shift terbaru"
+                  title="Tarik data Persetujuan, Absensi, Belanja, Fixed Cost & Rekap Tutup Shift terbaru dari server D1 (jeda 15 detik)"
                 >
                   <RotateCcw className={`w-3.5 h-3.5 ${manualSyncing ? 'animate-spin' : ''}`} />
-                  <span>{manualSyncing ? 'Memuat...' : 'Segarkan'}</span>
+                  <span>{manualSyncing ? 'Menyinkronkan...' : 'Sinkron'}</span>
                 </button>
 
                 <button
@@ -3941,6 +3919,37 @@ export default function AdminDashboardPage() {
                     ))}
                   </select>
                 </div>
+
+                {/* Tombol Bersihkan Data Lama (> 1 Bulan) di D1 dengan konfirmasi */}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!confirm('BERSIHKAN DATA OPERASIONAL LAMA (> 30 HARI) DI D1?\n\nTindakan ini akan meringkas & menghapus data mentah absensi/belanja/shift/struk lama di atas 30 hari.\nRekap penjualan bulanan, slip gaji, tabungan, & master cabang/menu/staf TETAP AMAN UTUH.')) {
+                      return;
+                    }
+                    try {
+                      const d1Base = (process.env.NEXT_PUBLIC_D1_API_URL || 'https://pak-agan-pos-api.serabibawel.workers.dev').replace(/\/+$/, '');
+                      const res = await fetch(`${d1Base}/admin/cleanup-old-data`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ confirm: true, retentionDays: 30 }),
+                      });
+                      const json = await res.json();
+                      if (!res.ok) throw new Error(json?.message || 'Gagal membersihkan data lama');
+                      alert(
+                        `Pembersihan D1 selesai (> 30 hari):\n• Arsip rekap: ${json.archivedReceipts || 0}\n• Absensi lama dihapus: ${json.deletedAbsensi || 0}\n• Belanja lama dihapus: ${json.deletedExpenses || 0}\n• Shift tutup lama dihapus: ${json.deletedShifts || 0}\n• Rekap bulanan, payroll & data master tetap aman.`
+                      );
+                      await refreshAllData(true);
+                    } catch (err: any) {
+                      alert('Gagal membersihkan data lama: ' + (err?.message || 'Cek koneksi server D1'));
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold transition flex items-center space-x-1 cursor-pointer shadow-2xs"
+                  title="Hapus log operasional mentah > 1 bulan di D1 agar database tetap ringan (rekap bulanan & payroll aman)"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Bersih Data &gt; 1 Bln</span>
+                </button>
 
                 {/* Tombol Reset Data Cabang untuk Setting Ulang dari Awal */}
                 {payrollBranchFilter !== 'all' && (

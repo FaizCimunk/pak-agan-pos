@@ -15,6 +15,11 @@ export interface PendingSyncOp {
   payload: unknown;
 }
 
+export interface StoredLocalTransaksi extends Transaksi {
+  status_rekap: 'belum_rekap' | 'sudah_rekap';
+  synced_rekap_at?: string;
+}
+
 interface PosDB extends DBSchema {
   transaksi_pending: {
     key: string;
@@ -26,10 +31,15 @@ interface PosDB extends DBSchema {
     value: PendingSyncOp;
     indexes: { 'by-created': string };
   };
+  local_transaksi: {
+    key: string;
+    value: StoredLocalTransaksi;
+    indexes: { 'by-cabang': string; 'by-waktu': string };
+  };
 }
 
 const DB_NAME = 'pak_agan_pos_offline_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 let dbPromise: Promise<IDBPDatabase<PosDB>> | null = null;
 
@@ -53,6 +63,11 @@ export function getOfflineDB() {
         if (!db.objectStoreNames.contains('pending_ops')) {
           const opsStore = db.createObjectStore('pending_ops', { keyPath: 'id' });
           opsStore.createIndex('by-created', 'created_at');
+        }
+        if (!db.objectStoreNames.contains('local_transaksi')) {
+          const trxStore = db.createObjectStore('local_transaksi', { keyPath: 'id' });
+          trxStore.createIndex('by-cabang', 'cabang_id');
+          trxStore.createIndex('by-waktu', 'waktu');
         }
       },
     });
@@ -174,4 +189,77 @@ export async function executeAutoSync(
 
   const remainingCount = await countPendingTransactions();
   return { syncedCount, remainingCount };
+}
+
+export async function saveLocalTransaksiIdb(
+  trx: Transaksi,
+  statusRekap: 'belum_rekap' | 'sudah_rekap' = 'belum_rekap'
+): Promise<void> {
+  try {
+    const db = await getOfflineDB();
+    const record: StoredLocalTransaksi = {
+      ...trx,
+      status_rekap: statusRekap,
+      ...(statusRekap === 'sudah_rekap' ? { synced_rekap_at: new Date().toISOString() } : {}),
+    };
+    await db.put('local_transaksi', record);
+  } catch (err) {
+    console.warn('Gagal simpan transaksi ke IndexedDB lokal:', err);
+  }
+}
+
+export async function markShiftTransaksiRekapIdb(shiftId: string, cabangId?: string): Promise<number> {
+  try {
+    const db = await getOfflineDB();
+    const all = await db.getAll('local_transaksi');
+    const nowIso = new Date().toISOString();
+    let updated = 0;
+    for (const item of all) {
+      if (item.shift_id === shiftId || (cabangId && item.cabang_id === cabangId && item.status_rekap !== 'sudah_rekap')) {
+        if (item.status_rekap !== 'sudah_rekap') {
+          await db.put('local_transaksi', {
+            ...item,
+            status_rekap: 'sudah_rekap',
+            synced_rekap_at: nowIso,
+          });
+          updated++;
+        }
+      }
+    }
+    return updated;
+  } catch {
+    return 0;
+  }
+}
+
+export async function pruneOldRekapTransaksiIdb(retentionDays = 14): Promise<number> {
+  try {
+    const db = await getOfflineDB();
+    const all = await db.getAll('local_transaksi');
+    const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+    let deleted = 0;
+    for (const item of all) {
+      if (item.status_rekap !== 'sudah_rekap') continue;
+      const tMs = new Date(item.waktu).getTime();
+      if (!isNaN(tMs) && tMs < cutoffMs) {
+        await db.delete('local_transaksi', item.id);
+        deleted++;
+      }
+    }
+    return deleted;
+  } catch {
+    return 0;
+  }
+}
+
+export async function getLocalTransaksiIdb(cabangId?: string): Promise<StoredLocalTransaksi[]> {
+  try {
+    const db = await getOfflineDB();
+    const all = cabangId
+      ? await db.getAllFromIndex('local_transaksi', 'by-cabang', cabangId)
+      : await db.getAll('local_transaksi');
+    return all.sort((a, b) => new Date(b.waktu).getTime() - new Date(a.waktu).getTime());
+  } catch {
+    return [];
+  }
 }

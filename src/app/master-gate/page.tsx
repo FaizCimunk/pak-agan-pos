@@ -171,6 +171,18 @@ export default function MasterGatePage() {
         is_locked: false,
       });
 
+      // Simpan hash sandi admin ter-hash aman (PBKDF2-SHA256 + salt) di Cloudflare Worker API
+      if (cleanPass.length >= 6) {
+        try {
+          const d1Base = (process.env.NEXT_PUBLIC_D1_API_URL || 'https://pak-agan-pos-api.serabibawel.workers.dev').replace(/\/+$/, '');
+          await fetch(`${d1Base}/auth/admin-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: cleanUser, newPassword: cleanPass }),
+          });
+        } catch {}
+      }
+
       // Update saved browser credentials so auto-fill matches
       if (typeof window !== 'undefined') {
         localStorage.setItem('pakagan_saved_username', cleanUser);

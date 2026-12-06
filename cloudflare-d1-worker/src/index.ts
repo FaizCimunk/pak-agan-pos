@@ -16,7 +16,7 @@ const TABLE_COLUMNS: Record<string, string[]> = {
     'biaya_lain_bulanan', 'keterangan_biaya_lain', 'qris_merchant_name', 'qris_image_url',
     'is_active', 'kasir_username', 'kasir_pin', 'kasir_password_plain', 'is_kasir_locked',
     'pj_nama', 'pj_telepon', 'struk_header', 'struk_footer', 'struk_promo',
-    'created_at', 'updated_at',
+    'status_toko', 'last_status_at', 'created_at', 'updated_at',
   ],
   karyawan: [
     'id', 'cabang_id', 'username', 'nama', 'role', 'telepon', 'pin_hash', 'password_plain',
@@ -356,6 +356,53 @@ async function archiveAndCleanupReceipts90d(db: D1Database, retentionDays = 90):
   return { archived: rekapStmts.length, deleted: trxIds.length };
 }
 
+async function hashPasswordWithSalt(password: string, saltHex: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const saltBytes = new Uint8Array((saltHex.match(/.{1,2}/g) || []).map(b => parseInt(b, 16)));
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function cleanupOldOperationalData(db: D1Database, retentionDays = 30): Promise<{
+  archivedReceipts: number;
+  deletedReceipts: number;
+  deletedAbsensi: number;
+  deletedExpenses: number;
+  deletedShifts: number;
+}> {
+  const receiptRes = await archiveAndCleanupReceipts90d(db, retentionDays);
+  const cutoffIso = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+  const cutoffDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000));
+
+  const absRes = await db.prepare('DELETE FROM absensi WHERE tanggal < ?').bind(cutoffDate).run();
+  const expRes = await db
+    .prepare("DELETE FROM pengeluaran_kasbon WHERE tanggal < ? AND status IN ('approved', 'rejected')")
+    .bind(cutoffIso)
+    .run();
+  const shiftRes = await db
+    .prepare("DELETE FROM shift WHERE waktu_buka < ? AND status = 'closed'")
+    .bind(cutoffIso)
+    .run();
+
+  return {
+    archivedReceipts: receiptRes.archived,
+    deletedReceipts: receiptRes.deleted,
+    deletedAbsensi: Number(absRes?.meta?.changes || 0),
+    deletedExpenses: Number(expRes?.meta?.changes || 0),
+    deletedShifts: Number(shiftRes?.meta?.changes || 0),
+  };
+}
+
 export default {
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
     await archiveAndCleanupReceipts90d(env.DB, 90);
@@ -370,6 +417,68 @@ export default {
     if (url.pathname === '/health' || url.pathname === '/') {
       const { results } = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM cabang').all<any>();
       return jsonResponse({ status: 'ok', engine: 'cloudflare-d1', cabang_count: results?.[0]?.cnt ?? 0 });
+    }
+
+    // Pembersihan manual data operasional lama (> 30 hari) dari Dashboard Pusat (dengan konfirmasi)
+    // Menjaga rekap_penjualan_harian, payroll, tabungan, fixed_cost & data master tetap utuh.
+    if (url.pathname === '/admin/cleanup-old-data' && request.method === 'POST') {
+      try {
+        const body = (await request.json().catch(() => ({}))) as { confirm?: boolean; retentionDays?: number };
+        if (!body?.confirm) {
+          return jsonResponse({ message: 'Konfirmasi pembersihan wajib dikirim.' }, 400);
+        }
+        const days = Math.max(30, Math.min(Number(body.retentionDays || 30), 365));
+        const result = await cleanupOldOperationalData(env.DB, days);
+        return jsonResponse({ ok: true, retentionDays: days, ...result }, 200);
+      } catch (e: any) {
+        return jsonResponse({ message: e?.message || 'Gagal membersihkan data lama.' }, 500);
+      }
+    }
+
+    // Set / ganti sandi admin ter-hash aman (PBKDF2-SHA256 + salt)
+    if (url.pathname === '/auth/admin-password' && request.method === 'POST') {
+      try {
+        const body = (await request.json().catch(() => ({}))) as { username?: string; newPassword?: string };
+        const username = (body.username || 'pakagan').trim().toLowerCase();
+        const newPwd = String(body.newPassword || '');
+        if (newPwd.length < 6) {
+          return jsonResponse({ message: 'Password admin minimal 6 karakter.' }, 400);
+        }
+        const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+        const saltHex = Array.from(saltBytes).map(b => b.toString(16).padStart(2, '0')).join('');
+        const pwdHash = await hashPasswordWithSalt(newPwd, saltHex);
+        await env.DB
+          .prepare(
+            `INSERT INTO app_admin_auth (id, username, password_hash, salt, updated_at)
+             VALUES ('owner_primary', ?, ?, ?, datetime('now'))
+             ON CONFLICT(id) DO UPDATE SET username = excluded.username, password_hash = excluded.password_hash, salt = excluded.salt, updated_at = excluded.updated_at`
+          )
+          .bind(username, pwdHash, saltHex)
+          .run();
+        return jsonResponse({ ok: true, username }, 200);
+      } catch (e: any) {
+        return jsonResponse({ message: e?.message || 'Gagal menyimpan hash sandi admin.' }, 500);
+      }
+    }
+
+    // Verifikasi sandi admin ter-hash di server
+    if (url.pathname === '/auth/admin-login' && request.method === 'POST') {
+      try {
+        const body = (await request.json().catch(() => ({}))) as { username?: string; password?: string };
+        const username = (body.username || '').trim().toLowerCase();
+        const password = String(body.password || '');
+        const row = await env.DB
+          .prepare("SELECT username, password_hash, salt FROM app_admin_auth WHERE id = 'owner_primary'")
+          .first<{ username: string; password_hash: string; salt: string }>();
+        if (!row) {
+          return jsonResponse({ ok: false, configured: false }, 200);
+        }
+        const candidateHash = await hashPasswordWithSalt(password, row.salt);
+        const match = row.username === username && candidateHash === row.password_hash;
+        return jsonResponse({ ok: match, configured: true }, match ? 200 : 401);
+      } catch (e: any) {
+        return jsonResponse({ ok: false, message: e?.message || 'Auth error' }, 500);
+      }
     }
 
     const match = url.pathname.match(/^\/rest\/v1\/([a-z0-9_]+)$/);

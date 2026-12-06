@@ -144,12 +144,13 @@ class D1QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
 
   private async execute(): Promise<QueryResult<T>> {
     try {
-      const preferSameOrigin =
+      // Langsung tembak Worker D1 (pak-agan-pos-api.serabibawel.workers.dev) tanpa memantul
+      // lewat Pages Function proxy (functions/rest/v1) agar tidak memakan 2x Worker request per query.
+      const hasSameOriginProxy =
         typeof window !== 'undefined' &&
-        (window.location.hostname.endsWith('.vercel.app') ||
-          window.location.hostname.endsWith('.pages.dev') ||
+        (window.location.hostname.endsWith('.pages.dev') ||
           window.location.hostname.endsWith('.ivokgrup.com'));
-      const activeBase = preferSameOrigin ? window.location.origin : this.baseUrl;
+      const activeBase = this.baseUrl;
 
       const buildUrl = (base: string) => {
         const url = new URL(`${base}/rest/v1/${this.table}`);
@@ -190,12 +191,9 @@ class D1QueryBuilder<T = any> implements PromiseLike<QueryResult<T>> {
       let res: Response;
       try {
         res = await fetch(buildUrl(activeBase), init);
-        if (preferSameOrigin && res.status === 404 && activeBase !== this.baseUrl) {
-          res = await fetch(buildUrl(this.baseUrl), init);
-        }
       } catch (primaryErr) {
-        if (preferSameOrigin && activeBase !== this.baseUrl) {
-          res = await fetch(buildUrl(this.baseUrl), init);
+        if (hasSameOriginProxy && window.location.origin !== activeBase) {
+          res = await fetch(buildUrl(window.location.origin), init);
         } else {
           throw primaryErr;
         }

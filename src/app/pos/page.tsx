@@ -29,7 +29,17 @@ import {
   PengeluaranKasbon,
   PaymentMethod 
 } from '@/lib/types';
-import { db, generateUUID, getBranchUuid, isBranchMatch, isStandaloneOfflineMode } from '@/lib/db';
+import {
+  db,
+  generateUUID,
+  getBranchUuid,
+  isBranchMatch,
+  isStandaloneOfflineMode,
+  hasSessionPulled,
+  markSessionPulled,
+  canRunManualSync,
+  recordManualSync,
+} from '@/lib/db';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { printerService, getItemKitchenStation } from '@/lib/printer';
 import { generateInvoiceNumber, formatRupiah, getTodayDateString, toWibDateString, toWibBusinessDateString, getWibDayWindowQueryRange } from '@/lib/utils';
@@ -215,7 +225,7 @@ export default function PosPage() {
     return dayRange.startIso;
   }, []);
 
-  const syncPosState = useCallback(async (promptShiftIfMissing = false) => {
+  const syncPosState = useCallback(async (promptShiftIfMissing = false, forceCloud = false) => {
     if (isSyncingPosRef.current) {
       queuedPosSyncRef.current = true;
       return;
@@ -238,15 +248,18 @@ export default function PosPage() {
         currentCabangRef.current?.id ||
         lockedCabangId ||
         undefined;
+      const sessionScope = `pos_${preferredCabangId || 'default'}`;
+      const offlineOnly = !forceCloud && hasSessionPulled(sessionScope);
       const startIso = getBranchTransactionStartIso();
 
       const [cabangs, menus, kategories, allKars, trxs, exps] = await Promise.all([
-        db.getCabangList(),
-        db.getMenuList(),
-        db.getKategoriList(),
-        db.getAllKaryawan(),
-        db.getTransaksiList(preferredCabangId, { startIso }),
-        db.getPengeluaranList(preferredCabangId),
+        db.getCabangList({ offlineOnly }),
+        db.getMenuList({ offlineOnly, cabangId: preferredCabangId }),
+        db.getKategoriList({ offlineOnly }),
+        db.getAllKaryawan({ offlineOnly, cabangId: preferredCabangId }),
+        // Struk per nota selalu dibaca dari memori lokal HP (0 tarikan transaksi dari D1!)
+        db.getTransaksiList(preferredCabangId, { startIso, offlineOnly: true }),
+        db.getPengeluaranList(preferredCabangId, { offlineOnly }),
       ]);
 
       setCabangList(cabangs);
@@ -308,11 +321,16 @@ export default function PosPage() {
         setKaryawanList(kars);
 
         const [shift, bills] = await Promise.all([
-          db.getActiveShift(targetCabang.id, { transactions: scopedTrxs, expenses: exps }),
+          db.getActiveShift(targetCabang.id, { transactions: scopedTrxs, expenses: exps, offlineOnly }),
           db.getOpenBills(targetCabang.id),
         ]);
         setActiveShift(shift);
         setOpenBills(bills);
+
+        if (!offlineOnly && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          markSessionPulled(`pos_${targetCabang.id}`);
+          markSessionPulled(sessionScope);
+        }
 
         if (promptShiftIfMissing && !shift && !hasPromptedInitialShiftRef.current) {
           hasPromptedInitialShiftRef.current = true;
@@ -325,18 +343,18 @@ export default function PosPage() {
       isSyncingPosRef.current = false;
       if (queuedPosSyncRef.current) {
         queuedPosSyncRef.current = false;
-        syncPosState(false);
+        syncPosState(false, false);
       }
     }
   }, [getBranchTransactionStartIso]);
 
-  // Sync super-hemat khusus shift, transaksi aktif & belanja cabang ini (tanpa mengunduh ulang 113 menu & karyawan)
+  // Baca ulang state penjualan lokal HP kasir (0 query D1!) saat transaksi/open bill/pengeluaran berubah di perangkat
   const syncPosSalesOnly = useCallback(async () => {
     const branchId =
       currentCabangRef.current?.id ||
       (typeof window !== 'undefined' ? localStorage.getItem(DEVICE_LOCK_KEY) : null);
     if (!branchId) {
-      await syncPosState(false);
+      await syncPosState(false, false);
       return;
     }
     if (isSyncingSalesRef.current || isSyncingPosRef.current) return;
@@ -344,15 +362,15 @@ export default function PosPage() {
     try {
       const startIso = getBranchTransactionStartIso();
       const [trxs, exps, bills] = await Promise.all([
-        db.getTransaksiList(branchId, { startIso }),
-        db.getPengeluaranList(branchId),
+        db.getTransaksiList(branchId, { startIso, offlineOnly: true }),
+        db.getPengeluaranList(branchId, { offlineOnly: true }),
         db.getOpenBills(branchId),
       ]);
       setTransaksiList(trxs);
       setExpenseList(exps);
       setOpenBills(bills);
 
-      const shift = await db.getActiveShift(branchId, { transactions: trxs, expenses: exps });
+      const shift = await db.getActiveShift(branchId, { transactions: trxs, expenses: exps, offlineOnly: true });
       setActiveShift(shift);
     } catch (err) {
       console.warn('syncPosSalesOnly error:', err);
@@ -361,15 +379,37 @@ export default function PosPage() {
     }
   }, [getBranchTransactionStartIso, syncPosState]);
 
-  const syncMenuOnly = useCallback(async () => {
+  const syncMenuOnly = useCallback(async (forceCloud = false) => {
     try {
-      const [menus, kategories] = await Promise.all([db.getMenuList(), db.getKategoriList()]);
+      const branchId = currentCabangRef.current?.id;
+      const offlineOnly = !forceCloud && (typeof navigator !== 'undefined' && navigator.onLine === false);
+      const [menus, kategories] = await Promise.all([
+        db.getMenuList({ offlineOnly, cabangId: branchId }),
+        db.getKategoriList({ offlineOnly }),
+      ]);
       setMenuList(menus);
       setKategoriList(kategories);
     } catch (err) {
       console.warn('syncMenuOnly error:', err);
     }
   }, []);
+
+  const handleManualSyncPos = useCallback(async () => {
+    if (isStandaloneOfflineMode()) {
+      await syncPosSalesOnly();
+      return;
+    }
+    const branchKey = currentCabangRef.current?.id || 'default';
+    const scope = `pos_sync_${branchKey}`;
+    const gate = canRunManualSync(scope, 15000);
+    if (!gate.allowed) {
+      alert(`Data baru saja disinkronkan. Tunggu ${gate.remainingSeconds} detik lagi sebelum sinkron ulang (hemat kuota D1).`);
+      return;
+    }
+    recordManualSync(scope);
+    await db.syncAllOfflineQueues();
+    await syncPosState(false, true);
+  }, [syncPosSalesOnly, syncPosState]);
 
   // Initial Load & Device Binding
   const loadData = useCallback(async () => {
@@ -921,6 +961,7 @@ export default function PosPage() {
         onOpenBillsClick={() => setIsOpenBillsModalOpen(true)}
         openBillsCount={openBills.length}
         onRecentReceiptsClick={() => setIsRecentReceiptsOpen(true)}
+        onSyncClick={handleManualSyncPos}
         orientationMode={orientationMode}
         onToggleOrientation={handleToggleOrientation}
         orientationFeedback={orientationFeedback}
@@ -1105,6 +1146,9 @@ export default function PosPage() {
           onSuccess={(shift) => {
             setActiveShift(shift);
             setIsShiftOpenOpen(false);
+            if (!isStandaloneOfflineMode() && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+              void syncMenuOnly(true);
+            }
           }}
         />
       )}
@@ -1125,7 +1169,7 @@ export default function PosPage() {
             setActiveShift(null);
             setClosingShiftSnapshot(null);
             setIsShiftCloseOpen(false);
-            await loadData();
+            await syncPosState(false, false);
           }}
         />
       )}

@@ -36,6 +36,8 @@ export interface Cabang {
   struk_header?: string; // Header kustom struk thermal (default nama cabang)
   struk_footer?: string; // Pesan footer struk thermal
   struk_promo?: string; // Teks promo / diskon khusus cabang yang dicetak di struk
+  status_toko?: 'LIVE' | 'TUTUP';
+  last_status_at?: string;
   created_at?: string;
 }
 
