@@ -126,14 +126,36 @@ export default function ProfilTokoManager({
     setSuccessMsg('');
     setErrorMsg('');
 
+    const cleanUsername = kasirUsername.trim().toLowerCase().replace(/\s+/g, '');
+    const cleanPassword = kasirPassword.trim();
+    if (!cleanUsername) {
+      setErrorMsg('Username login kasir wajib diisi dan tidak boleh kosong.');
+      setSaving(false);
+      return;
+    }
+    if (!cleanPassword) {
+      setErrorMsg('Password login tablet kasir wajib diisi.');
+      setSaving(false);
+      return;
+    }
+
+    const conflictBranch = cabangList.find(
+      c => !isBranchMatch(c.id, activeCabang.id) && (c.kasir_username || '').toLowerCase().trim() === cleanUsername
+    );
+    if (conflictBranch) {
+      setErrorMsg(`Username "${cleanUsername}" sudah dipakai oleh ${conflictBranch.nama} (${conflictBranch.kode}). Gunakan username unik per cabang!`);
+      setSaving(false);
+      return;
+    }
+
     try {
       await db.updateCabang(activeCabang.id, {
         nama: nama.trim(),
         kota: kota.trim(),
         alamat: alamat.trim(),
         telepon: telepon.trim(),
-        kasir_username: kasirUsername.trim().toLowerCase(),
-        kasir_password_plain: kasirPassword.trim(),
+        kasir_username: cleanUsername,
+        kasir_password_plain: cleanPassword,
         kasir_pin: '',
         is_kasir_locked: isKasirLocked,
         pj_nama: pjNama.trim(),
@@ -144,7 +166,8 @@ export default function ProfilTokoManager({
         qris_merchant_name: qrisMerchantName.trim(),
       });
 
-      setSuccessMsg(`Pengaturan, password kasir & PJ untuk ${nama} berhasil disimpan!`);
+      loadedCabangIdRef.current = '';
+      setSuccessMsg(`Pengaturan, password kasir & PJ untuk ${nama.trim()} berhasil disimpan ke server!`);
       await onRefreshData();
       setTimeout(() => setSuccessMsg(''), 4000);
     } catch (err: any) {
@@ -705,7 +728,7 @@ export default function ProfilTokoManager({
               {strukPromo ? (
                 <div className="my-3 p-2 border-2 border-dashed border-amber-500 bg-amber-50 text-center rounded-xl">
                   <div className="font-black text-[10px] text-amber-900 uppercase tracking-wider">
-                    *** PROMO SPESIAL TOKO INI ***
+                    *** PROMO KHUSUS CABANG ***
                   </div>
                   <div className="font-bold text-[11px] text-amber-950 mt-0.5 leading-snug">
                     {strukPromo}

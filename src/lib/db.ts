@@ -891,15 +891,21 @@ export class PosDatabase {
       window.dispatchEvent(new Event('pak_agan_db_updated'));
     }
 
-    if (isSupabaseConfigured && supabase) {
+    if (this.isCloudAllowed() && supabase) {
       try {
         const targetUuid = getBranchUuid(id) || id;
-        const { error } = await supabase.from('cabang').update(mergedUpdates).eq('id', targetUuid);
+        const { error } = await withQueryTimeout(
+          supabase.from('cabang').update(mergedUpdates).eq('id', targetUuid),
+          12000
+        );
         if (error) {
-          console.warn('Supabase updateCabang error:', error);
+          throw new Error(error.message || 'Gagal menyimpan pembaruan cabang ke server.');
         }
-      } catch (e) {
-        console.warn('Supabase updateCabang fallback local:', e);
+      } catch (e: any) {
+        if (!isNavigatorOffline()) {
+          throw new Error(e?.message || 'Gagal menyinkronkan profil cabang ke server.');
+        }
+        console.warn('Supabase updateCabang offline fallback local:', e);
       }
     }
 

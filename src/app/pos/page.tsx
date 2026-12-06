@@ -252,7 +252,6 @@ export default function PosPage() {
       setCabangList(cabangs);
       setMenuList(menus);
       setKategoriList(kategories);
-      setTransaksiList(trxs);
       setExpenseList(exps);
 
       // Jangan biarkan user tanpa sesi & tanpa device-lock nyasar otomatis ke Cabang 1
@@ -270,6 +269,11 @@ export default function PosPage() {
         cabangs.find(c => isBranchMatch(c.id, currentCabangRef.current?.id || lockedCabangId)) ||
         cabangs[0] ||
         null;
+
+      const scopedTrxs = targetCabang
+        ? trxs.filter(t => isBranchMatch(t.cabang_id, targetCabang.id))
+        : trxs;
+      setTransaksiList(scopedTrxs);
 
       if (targetCabang && typeof window !== 'undefined') {
         if (!lockedCabangId || (sessionBranchId && !isBranchMatch(lockedCabangId, targetCabang.id))) {
@@ -304,7 +308,7 @@ export default function PosPage() {
         setKaryawanList(kars);
 
         const [shift, bills] = await Promise.all([
-          db.getActiveShift(targetCabang.id, { transactions: trxs, expenses: exps }),
+          db.getActiveShift(targetCabang.id, { transactions: scopedTrxs, expenses: exps }),
           db.getOpenBills(targetCabang.id),
         ]);
         setActiveShift(shift);
@@ -845,7 +849,10 @@ export default function PosPage() {
       setEditingBill(null);
     }
 
-    setTransaksiList(prev => [savedTrx, ...prev.filter(t => t.id !== savedTrx.id)]);
+    setTransaksiList(prev => [
+      savedTrx,
+      ...prev.filter(t => t.id !== savedTrx.id && isBranchMatch(t.cabang_id, currentCabang.id)),
+    ]);
 
     if (activeShift) {
       const refreshed = await db.calculateShiftBalance(activeShift);
@@ -1161,6 +1168,7 @@ export default function PosPage() {
       {isRecentReceiptsOpen && currentCabang && (
         <RecentReceiptsModal
           transaksiList={transaksiList}
+          cabangId={currentCabang.id}
           cabangNama={currentCabang.nama}
           onClose={() => setIsRecentReceiptsOpen(false)}
           onReprintReceipt={(trx) => {

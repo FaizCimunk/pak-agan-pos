@@ -3,10 +3,12 @@
 import React, { useMemo, useState } from 'react';
 import { X, Printer, UtensilsCrossed, Search, Receipt } from 'lucide-react';
 import { Transaksi } from '@/lib/types';
+import { isBranchMatch } from '@/lib/db';
 import { formatRupiah, formatWaktu } from '@/lib/utils';
 
 interface RecentReceiptsModalProps {
   transaksiList: Transaksi[];
+  cabangId: string;
   cabangNama: string;
   onClose: () => void;
   onReprintReceipt: (trx: Transaksi) => void;
@@ -16,9 +18,11 @@ interface RecentReceiptsModalProps {
 /**
  * Daftar struk transaksi selesai agar kasir dapat mencetak ulang struk pembeli
  * maupun tiket dapur kapan saja (mis. kertas printer sobek atau habis gulungan).
+ * Ketat dikunci per cabang (cabangId) agar tidak pernah tercampur cabang lain.
  */
 export default function RecentReceiptsModal({
   transaksiList,
+  cabangId,
   cabangNama,
   onClose,
   onReprintReceipt,
@@ -29,7 +33,7 @@ export default function RecentReceiptsModal({
   const filteredList = useMemo(() => {
     const q = query.trim().toLowerCase();
     const completed = transaksiList
-      .filter(t => t.status === 'completed')
+      .filter(t => t.status === 'completed' && isBranchMatch(t.cabang_id, cabangId))
       .sort((a, b) => new Date(b.waktu).getTime() - new Date(a.waktu).getTime());
 
     if (!q) return completed.slice(0, 50);
@@ -46,7 +50,7 @@ export default function RecentReceiptsModal({
         );
       })
       .slice(0, 50);
-  }, [transaksiList, query]);
+  }, [transaksiList, cabangId, query]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-3 bg-slate-900/75 backdrop-blur-sm animate-fadeIn">
