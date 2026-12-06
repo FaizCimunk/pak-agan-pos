@@ -10,7 +10,6 @@ import {
   ArrowRight, 
   KeyRound,
   AlertCircle,
-  WifiOff,
   RefreshCw,
   CheckCircle2
 } from 'lucide-react';
@@ -27,7 +26,6 @@ export default function LoginPage() {
   const [showPin, setShowPin] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
-  const [offlineLoading, setOfflineLoading] = useState<boolean>(false);
   const [deviceBranch, setDeviceBranch] = useState<Cabang | null>(null);
   const [offlineCacheStats, setOfflineCacheStats] = useState<{
     menuCount: number;
@@ -166,7 +164,10 @@ export default function LoginPage() {
     setLoading(true);
     try {
       setStandaloneOfflineMode(false);
-      const res = await db.authenticateUser(targetIdentifier, targetPassword);
+      const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const res = await db.authenticateUser(targetIdentifier, targetPassword, {
+        offlineOnly: isOfflineNow,
+      });
 
       if (!res.success || !res.user) {
         setErrorMsg(res.message || 'Username atau Password tidak valid.');
@@ -201,57 +202,6 @@ export default function LoginPage() {
     } catch (err: any) {
       setErrorMsg('Terjadi kendala saat verifikasi: ' + (err.message || 'Error'));
       setLoading(false);
-    }
-  };
-
-  const handleOfflineStandaloneLogin = async () => {
-    setErrorMsg(null);
-    const targetIdentifier = identifier.trim();
-    const targetPassword = pin.trim();
-
-    if (!targetIdentifier) {
-      setErrorMsg('Masukkan Username kasir cabang terlebih dahulu untuk masuk Mode Offline Penuh.');
-      return;
-    }
-    if (!targetPassword) {
-      setErrorMsg('Masukkan Password kasir cabang terlebih dahulu.');
-      return;
-    }
-
-    setOfflineLoading(true);
-    try {
-      const res = await db.authenticateUser(targetIdentifier, targetPassword, { offlineOnly: true });
-      if (!res.success || !res.user) {
-        setErrorMsg(
-          res.message ||
-            'Username atau Password tidak cocok dengan data cabang di perangkat ini. Pastikan memakai kredensial cabang yang tersimpan di HP (atau bawaan kasir_cbg1..10).'
-        );
-        setOfflineLoading(false);
-        return;
-      }
-
-      const user = res.user;
-      if (!user.id.startsWith('kasir-') && user.role !== 'kasir') {
-        setErrorMsg('Mode Kasir Offline Penuh khusus akun Kasir Cabang (contoh: kasir_cbg1).');
-        setOfflineLoading(false);
-        return;
-      }
-
-      setStandaloneOfflineMode(true);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('pakagan_device_cabang_id', user.cabang_id);
-        localStorage.setItem('pakagan_kasir_session', user.nama || 'Kasir Mode Offline');
-        localStorage.setItem('pakagan_user', JSON.stringify(user));
-        sessionStorage.setItem('pakagan_kasir_session', user.nama || 'Kasir Mode Offline');
-        sessionStorage.setItem('pakagan_user', JSON.stringify(user));
-        window.location.assign('/pos');
-        return;
-      }
-      router.push('/pos');
-    } catch (err: any) {
-      setStandaloneOfflineMode(false);
-      setErrorMsg('Gagal membuka Mode Offline Penuh: ' + (err.message || 'Error'));
-      setOfflineLoading(false);
     }
   };
 
@@ -316,11 +266,11 @@ export default function LoginPage() {
                 <div className="flex items-center gap-1.5 font-extrabold text-emerald-950 truncate">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                   <span className="truncate">
-                    {deviceBranch ? `Cabang Terakhir HP: ${deviceBranch.nama}` : 'Memori Offline HP Siap'}
+                    {deviceBranch ? `Cabang Perangkat: ${deviceBranch.nama}` : 'Data Aplikasi Siap di Perangkat'}
                   </span>
                 </div>
                 <div className="text-[10.5px] text-emerald-800/90 font-semibold mt-0.5 truncate">
-                  {offlineCacheStats.synced ? 'Data terbaru tersimpan' : 'Cache lokal tersimpan'} &bull;{' '}
+                  {offlineCacheStats.synced ? 'Siap dipakai online maupun tanpa sinyal' : 'Data tersimpan di HP'} &bull;{' '}
                   {offlineCacheStats.menuCount} Menu &bull; {offlineCacheStats.staffCount} Staf
                 </div>
               </div>
@@ -413,32 +363,18 @@ export default function LoginPage() {
               </div>
             </div>
 
-            {/* SUBMIT BUTTON (TEBAL & TAKTIL HIJAU EMERALD) */}
+            {/* SUBMIT BUTTON (SATU PINTU MASUK — ONLINE & TANPA SINYAL) */}
             <button
               type="submit"
-              disabled={loading || offlineLoading}
+              disabled={loading}
               className="w-full py-3.5 px-4 rounded-2xl font-black text-sm tracking-wide transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer btn-tactile bg-gradient-to-r from-emerald-600 via-emerald-700 to-emerald-800 hover:from-emerald-700 hover:to-emerald-900 text-white shadow-emerald-700/30 border border-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed mt-2"
             >
               <span>{loading ? 'MEMVERIFIKASI KREDENSIAL...' : 'MASUK KE SISTEM'}</span>
               <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
-
-            {/* TOMBOL MODE KASIR OFFLINE PENUH (0 KIRIM KE SERVER, REKAP VIA WA OWNER) */}
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={handleOfflineStandaloneLogin}
-                disabled={loading || offlineLoading}
-                className="w-full py-2.5 px-4 rounded-2xl font-extrabold text-xs tracking-wide transition-all flex items-center justify-center gap-2 cursor-pointer bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 shadow-xs disabled:opacity-60 disabled:cursor-not-allowed"
-                title="Buka kasir murni lokal di perangkat ini tanpa koneksi/pengiriman data ke server pusat"
-              >
-                <WifiOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <span>{offlineLoading ? 'MEMBUKA MODE OFFLINE...' : 'MASUK MODE KASIR OFFLINE (TANPA SERVER)'}</span>
-              </button>
-              <p className="text-[10.5px] text-slate-500 text-center mt-1.5 leading-snug">
-                Mode Offline menyimpan semua data terpisah di HP &amp; tidak mengirim ke Dashboard Pusat (rekap akhir shift dikirim ke WA Owner).
-              </p>
-            </div>
+            <p className="text-[10.5px] text-slate-500 text-center leading-snug">
+              Tetap bisa dibuka &amp; jualan walau tanpa sinyal/paketan; data otomatis tersinkron saat sinyal kembali.
+            </p>
 
           </form>
 

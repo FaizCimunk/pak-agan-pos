@@ -233,9 +233,9 @@ export default function ShiftCloseModal({
             }`}>
               {standaloneOffline ? <WifiOff className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
               <span>
-                {standaloneOffline
-                  ? 'Mode Offline Penuh: Tersimpan Lokal HP (Tidak Dikirim ke Dashboard Pusat)'
-                  : 'Mode Online: Data Rekap Terkirim ke Dashboard Pusat'}
+                {standaloneOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)
+                  ? 'Tersimpan di HP (otomatis kirim ke Pusat saat sinyal normal) & siap kirim WA'
+                  : 'Rekap terkirim ke Dashboard Pusat & siap kirim WA Owner'}
               </span>
             </div>
           </div>
@@ -637,9 +637,7 @@ export default function ShiftCloseModal({
           }`}>
             {standaloneOffline ? <WifiOff className="w-3.5 h-3.5 shrink-0" /> : <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
             <span>
-              {standaloneOffline
-                ? 'Mode Offline Penuh: Tutup shift disimpan lokal HP saja (TIDAK kirim ke Dashboard Pusat), lalu kirim rekap lewat WA Owner.'
-                : 'Mode Online: Tutup shift otomatis kirim rekap omzet ke Dashboard Pusat, lalu tampilkan tombol kirim WA ke Owner.'}
+              Tutup shift otomatis kirim rekap omzet ke Dashboard Pusat (atau antre di HP bila tanpa sinyal), lalu tampilkan tombol kirim WA ke Owner.
             </span>
           </div>
 
