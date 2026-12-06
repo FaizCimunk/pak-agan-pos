@@ -25,6 +25,21 @@ import {
 import { db } from '@/lib/db';
 import { Karyawan } from '@/lib/types';
 
+const MASTER_ROOT_SALT = 'ivok-master-root-v2';
+const MASTER_ROOT_CREDENTIAL_SHA256 =
+  '930a36c98410c7008b72e5e81f48b95e5825a8756b0c5764cd2dca9983b48bb4';
+
+async function sha256Hex(input: string): Promise<string> {
+  if (typeof window === 'undefined' || !window.crypto?.subtle) {
+    throw new Error('Gunakan browser HTTPS resmi untuk verifikasi Master Root.');
+  }
+  const encoded = new TextEncoder().encode(input);
+  const digest = await window.crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export default function MasterGatePage() {
   const router = useRouter();
   const [phone, setPhone] = useState<string>('');
@@ -32,6 +47,8 @@ export default function MasterGatePage() {
   const [showPin, setShowPin] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [failedAttempts, setFailedAttempts] = useState<number>(0);
+  const [blockedUntil, setBlockedUntil] = useState<number>(0);
 
   // Authenticated Master Session State
   const [isMasterAuthenticated, setIsMasterAuthenticated] = useState<boolean>(false);
@@ -68,22 +85,45 @@ export default function MasterGatePage() {
 
   const handleMasterLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    const now = Date.now();
+    if (blockedUntil > now) {
+      const sisaDetik = Math.ceil((blockedUntil - now) / 1000);
+      setErrorMsg(`Terlalu banyak percobaan gagal. Tunggu ${sisaDetik} detik sebelum mencoba lagi.`);
+      return;
+    }
+
     setLoading(true);
     setErrorMsg(null);
 
-    const cleanId = phone.trim().toLowerCase();
+    const cleanId = phone.trim();
     const cleanPin = pin.trim();
 
-    // Master Developer validation (identik dengan Abdi Membangun)
-    const isMasterUser =
-      (cleanId === 'faizcimunk12@gmail.com' || cleanId === '088221511946' || cleanId === '089999' || cleanId === 'master' || cleanId === 'root') &&
-      (cleanPin === '088221511946' || cleanPin === '889900' || cleanPin === '1234' || cleanPin === 'pakagan');
-
-    if (!isMasterUser) {
-      setErrorMsg('Akses Ditolak: Kredensial Master Root tidak valid.');
+    let isMasterUser = false;
+    try {
+      const digest = await sha256Hex(`${MASTER_ROOT_SALT}::${cleanId}::${cleanPin}`);
+      isMasterUser = digest === MASTER_ROOT_CREDENTIAL_SHA256;
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Gagal memverifikasi kredensial Master Root.');
       setLoading(false);
       return;
     }
+
+    if (!isMasterUser) {
+      const nextFails = failedAttempts + 1;
+      if (nextFails >= 5) {
+        setBlockedUntil(Date.now() + 30000);
+        setFailedAttempts(0);
+        setErrorMsg('Terlalu banyak percobaan gagal. Akses dikunci sementara 30 detik.');
+      } else {
+        setFailedAttempts(nextFails);
+        setErrorMsg('ID Root atau Password Master tidak valid.');
+      }
+      setLoading(false);
+      return;
+    }
+
+    setFailedAttempts(0);
+    setBlockedUntil(0);
 
     if (typeof window !== 'undefined') {
       sessionStorage.setItem('pakagan_master_root_authenticated', 'true');
@@ -91,12 +131,12 @@ export default function MasterGatePage() {
       const masterUser: Karyawan = {
         id: 'kar-master-root',
         cabang_id: 'pusat',
-        username: 'master',
-        nama: 'Master Developer (Faiz Cimunk)',
+        username: '089999',
+        nama: 'Master Developer',
         role: 'owner',
-        telepon: '0882-2151-1946',
+        telepon: '',
         pin_hash: '',
-        password_plain: '889900',
+        password_plain: '',
         tipe_gaji: 'bulanan',
         gaji_pokok: 0,
         tunjangan: 0,
@@ -106,7 +146,6 @@ export default function MasterGatePage() {
       sessionStorage.setItem('pakagan_user', JSON.stringify(masterUser));
     }
 
-    await loadCurrentOwnerData();
     setIsMasterAuthenticated(true);
     setLoading(false);
     router.push('/master-dashboard');
