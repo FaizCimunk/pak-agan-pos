@@ -1,8 +1,7 @@
-const CACHE_NAME = 'pak-agan-pos-shell-v6';
+const CACHE_NAME = 'pak-agan-pos-shell-v7';
 const APP_SHELL_ROUTES = [
   '/',
   '/pos',
-  '/karyawan',
   '/admin',
   '/manifest.json',
 ];
