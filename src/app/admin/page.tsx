@@ -90,7 +90,9 @@ import {
   ChevronLeft,
   ChevronRight,
   RotateCcw,
-  Eye
+  Eye,
+  Wifi,
+  WifiOff
 } from 'lucide-react';
 
 const OWNER_AUTH_KEY = 'pakagan_owner_authenticated';
@@ -120,6 +122,11 @@ export default function AdminDashboardPage() {
   const [shiftList, setShiftList] = useState<Shift[]>([]);
   const [rekapHarianList, setRekapHarianList] = useState<RekapPenjualanHarian[]>([]);
   const [shiftHistoryDateMode, setShiftHistoryDateMode] = useState<'selected' | 'all'>('selected');
+  const [shiftStatusFilter, setShiftStatusFilter] = useState<'all' | 'closed' | 'open'>('all');
+  const [liveChecking, setLiveChecking] = useState<boolean>(false);
+  const liveCheckingRef = useRef<boolean>(false);
+  const [lastLiveCheckAt, setLastLiveCheckAt] = useState<string>('');
+  const [isAdminOnline, setIsAdminOnline] = useState<boolean>(true);
 
   // State Rekap Uang Masuk Bersih Rekening Boss
   const [selectedBossSummaryDate, setSelectedBossSummaryDate] = useState<string>(getTodayDateString());
@@ -459,14 +466,71 @@ export default function AdminDashboardPage() {
     try {
       await db.syncAllOfflineQueues();
       await refreshAllData(true);
+      if (typeof window !== 'undefined') {
+        setLastLiveCheckAt(localStorage.getItem('pakagan_last_live_check_at') || new Date().toISOString());
+      }
     } finally {
       setManualSyncing(false);
     }
   };
 
+  // Cek super ringan HANYA status Live Buka/Tutup Shift & Rekap cabang (0 tarik struk / nota satuan!)
+  const handleCheckLiveShiftsOnly = useCallback(async (silent = false) => {
+    if (liveCheckingRef.current) return;
+    const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    setIsAdminOnline(onlineNow);
+    if (!onlineNow) {
+      if (!silent) {
+        alert('Internet / WiFi sedang mati — menampilkan data Buka & Tutup Shift terakhir yang tersimpan di perangkat ini.');
+      }
+      return;
+    }
+
+    liveCheckingRef.current = true;
+    setLiveChecking(true);
+    try {
+      const res = await db.fetchLiveOutletShiftsOnly(silent ? 12000 : 8000);
+      if (res.reason === 'cooldown') {
+        if (!silent) {
+          alert('Cek live baru saja dijalankan — tunggu beberapa detik agar kuota Cloudflare D1 tetap hemat.');
+        }
+        return;
+      }
+      if (res.checkedAt) {
+        setLastLiveCheckAt(res.checkedAt);
+      }
+      const [cabangs, rekapRes] = await Promise.all([
+        db.getCabangList({ offlineOnly: true }),
+        db.getRekapHarianList(undefined, undefined, { offlineOnly: true }),
+      ]);
+      setCabangList(cabangs);
+      setRekapHarianList(rekapRes.list);
+      const shifts = await db.getShiftList(undefined, {
+        transactions: transaksiListRef.current,
+        cabangs,
+        offlineOnly: true,
+      });
+      setShiftList(shifts);
+    } catch (err) {
+      console.warn('handleCheckLiveShiftsOnly error:', err);
+    } finally {
+      liveCheckingRef.current = false;
+      setLiveChecking(false);
+    }
+  }, []);
+
   useEffect(() => {
     // Sekali tarik per sesi saat tab Admin pertama dibuka; reload biasa baca cache lokal
-    void refreshAllData(false);
+    if (typeof window !== 'undefined') {
+      setIsAdminOnline(navigator.onLine !== false);
+      setLastLiveCheckAt(localStorage.getItem('pakagan_last_live_check_at') || '');
+    }
+    void refreshAllData(false).then(() => {
+      if (typeof window !== 'undefined') {
+        const storedTs = localStorage.getItem('pakagan_last_live_check_at');
+        if (storedTs) setLastLiveCheckAt(storedTs);
+      }
+    });
 
     const scheduleLocalRefresh = () => {
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
@@ -477,17 +541,36 @@ export default function AdminDashboardPage() {
     };
 
     const handleUpdate = () => scheduleLocalRefresh();
+    const handleOnline = () => {
+      setIsAdminOnline(true);
+      void handleCheckLiveShiftsOnly(true);
+    };
+    const handleOffline = () => {
+      setIsAdminOnline(false);
+    };
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && navigator.onLine !== false) {
+        setIsAdminOnline(true);
+        void handleCheckLiveShiftsOnly(true);
+      }
+    };
 
     window.addEventListener('pak_agan_db_updated', handleUpdate);
     window.addEventListener('storage', handleUpdate);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       window.removeEventListener('pak_agan_db_updated', handleUpdate);
       window.removeEventListener('storage', handleUpdate);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       if (salesTimerRef.current) clearTimeout(salesTimerRef.current);
     };
-  }, [refreshAllData]);
+  }, [refreshAllData, handleCheckLiveShiftsOnly]);
 
   // Filtered Transaksi
   const filteredTransaksi = useMemo(() => {
@@ -572,11 +655,11 @@ export default function AdminDashboardPage() {
       .reduce((sum, e) => sum + Number(e.nominal || 0), 0);
   }, [expenseList, selectedCabangId, shiftList, selectedBossSummaryDate]);
 
-  // Mode Non-Realtime: SS 3 hanya menampilkan shift yang sudah Tutup Buku (closed)
+  // Tampilkan Buka Shift (LIVE) & Tutup Buku di Riwayat Harian; angka KPI/Tekor tetap khusus shift yang sudah closed
   const filteredShiftHistory = useMemo(() => {
     return shiftList
       .filter(s => {
-        if (s.status !== 'closed') return false;
+        if (shiftStatusFilter !== 'all' && s.status !== shiftStatusFilter) return false;
         const matchBranch = selectedCabangId === 'all' || isBranchMatch(s.cabang_id, selectedCabangId);
         if (!matchBranch) return false;
         if (shiftHistoryDateMode === 'selected') {
@@ -585,8 +668,11 @@ export default function AdminDashboardPage() {
         }
         return true;
       })
-      .sort((a, b) => new Date(b.waktu_buka).getTime() - new Date(a.waktu_buka).getTime());
-  }, [shiftList, selectedCabangId, shiftHistoryDateMode, selectedBossSummaryDate]);
+      .sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'open' ? -1 : 1;
+        return new Date(b.waktu_buka).getTime() - new Date(a.waktu_buka).getTime();
+      });
+  }, [shiftList, shiftStatusFilter, selectedCabangId, shiftHistoryDateMode, selectedBossSummaryDate]);
 
   // Filtered Absensi List berdasarkan Cabang, Tanggal Terpilih, & Status ACC Boss
   const filteredAbsensiList = useMemo(() => {
@@ -1534,7 +1620,7 @@ export default function AdminDashboardPage() {
               </div>
             </div>
 
-            {/* BAR STATUS KASIR SEDANG BUKA (LIVE OUTLETS) — 0 KUOTA TAMBAHAN */}
+            {/* BAR STATUS KASIR LIVE BUKA & TUTUP (HEMAT KUOTA D1, TANPA STRUK, SIMPAN CACHE OFFLINE) */}
             {(() => {
               const openShiftByBranch = new Map<string, Shift>();
               for (const s of shiftList) {
@@ -1544,19 +1630,62 @@ export default function AdminDashboardPage() {
                   openShiftByBranch.set(matchedCabang.id, s);
                 }
               }
-              const liveOutlets = cabangList.filter(
-                c => c.status_toko === 'LIVE' || (c.status_toko !== 'TUTUP' && openShiftByBranch.has(c.id))
-              );
+              const liveOutlets = cabangList.filter((c) => {
+                const openShift = openShiftByBranch.get(c.id);
+                if (c.status_toko === 'LIVE') return true;
+                if (!openShift) return false;
+                if (c.status_toko !== 'TUTUP') return true;
+                // Jika shift open lebih baru dari waktu status TUTUP terakhir (mis. baru sync offline), tampilkan tetap LIVE
+                if (!c.last_status_at) return true;
+                return new Date(openShift.waktu_buka).getTime() >= new Date(c.last_status_at).getTime() - 5000;
+              });
+              const liveOutletIds = new Set(liveOutlets.map(c => c.id));
+              const closedOutletCount = Math.max(0, (cabangList.length || 10) - liveOutlets.length);
+              const lastCheckedText = lastLiveCheckAt
+                ? new Intl.DateTimeFormat('en-GB', {
+                    timeZone: 'Asia/Jakarta',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: false,
+                  }).format(new Date(lastLiveCheckAt))
+                : '';
 
               return (
-                <div className="bg-white rounded-2xl border border-slate-200/80 shadow-soft-sm px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                      liveOutlets.length > 0 ? 'bg-emerald-500 animate-pulse ring-4 ring-emerald-100' : 'bg-slate-300'
-                    }`} />
-                    <span className="text-xs font-extrabold text-slate-900">
-                      Status Kasir Outlet ({liveOutlets.length}/{cabangList.length || 10} Sedang Buka):
-                    </span>
+                <div className="bg-white rounded-2xl border border-slate-200/80 shadow-soft-sm px-4 py-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                        liveOutlets.length > 0 ? 'bg-emerald-500 animate-pulse ring-4 ring-emerald-100' : 'bg-slate-300'
+                      }`} />
+                      <span className="text-xs font-extrabold text-slate-900">
+                        Status Kasir Outlet ({liveOutlets.length} Buka • {closedOutletCount} Tutup):
+                      </span>
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        isAdminOnline
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                      }`}>
+                        {isAdminOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+                        <span>{isAdminOnline ? 'Online' : 'Offline (Cache HP)'}</span>
+                      </span>
+                      {lastCheckedText && (
+                        <span className="text-[10px] font-mono text-slate-400">
+                          Cek terakhir: {lastCheckedText} WIB
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCheckLiveShiftsOnly(false)}
+                      disabled={liveChecking}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-xs transition cursor-pointer disabled:opacity-60"
+                      title="Tarik HANYA data buka/tutup shift & status cabang terbaru (tanpa tarik struk penjualan)"
+                    >
+                      <RotateCcw className={`w-3 h-3 ${liveChecking ? 'animate-spin' : ''}`} />
+                      <span>{liveChecking ? 'Mengecek...' : 'Cek Live Buka/Tutup'}</span>
+                    </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1606,6 +1735,23 @@ export default function AdminDashboardPage() {
                         );
                       })
                     )}
+                    {cabangList.filter(c => !liveOutletIds.has(c.id)).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setSelectedCabangId(selectedCabangId === c.id ? 'all' : c.id)}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[10px] font-semibold border transition cursor-pointer ${
+                          selectedCabangId === c.id
+                            ? 'bg-slate-800 text-white border-slate-900'
+                            : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                        }`}
+                        title="Status outlet sedang TUTUP — klik untuk filter riwayat tutup cabang ini"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-slate-300" />
+                        <span>{c.kode}</span>
+                        <span className="opacity-75">Tutup</span>
+                      </button>
+                    ))}
                   </div>
                 </div>
               );
@@ -2071,7 +2217,7 @@ export default function AdminDashboardPage() {
 
             </div>
 
-            {/* BAGIAN 4: RIWAYAT HARIAN TUTUP BUKU & LACI KASIR (REAL-TIME + EYE MUTASI) */}
+            {/* BAGIAN 4: RIWAYAT HARIAN BUKA/TUTUP SHIFT & LACI KASIR (REAL-TIME + EYE MUTASI) */}
             <div className="bg-white rounded-3xl border border-slate-200/90 shadow-soft-sm overflow-hidden p-5 sm:p-6 space-y-4">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-4">
                 <div className="flex items-start space-x-3">
@@ -2080,15 +2226,51 @@ export default function AdminDashboardPage() {
                   </div>
                   <div>
                     <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-                      Riwayat Harian Tutup Buku &amp; Laci Kasir
+                      Riwayat Harian Buka/Tutup Shift &amp; Laci Kasir
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Audit serah terima laci kasir saat Tutup Shift per tanggal &amp; cabang — klik ikon mata (Mutasi) untuk rincian tunai, non-tunai, pending ACC, kerugian &amp; tagihan belum bayar.
+                      Pantau kasir yang sedang Buka maupun sudah Tutup Shift per tanggal &amp; cabang — klik ikon mata (Mutasi) untuk rincian uang laci, non-tunai, pending ACC &amp; selisih.
                     </p>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setShiftStatusFilter('all')}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        shiftStatusFilter === 'all'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Semua (Buka &amp; Tutup)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShiftStatusFilter('open')}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        shiftStatusFilter === 'open'
+                          ? 'bg-emerald-600 text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      ● Buka
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShiftStatusFilter('closed')}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        shiftStatusFilter === 'closed'
+                          ? 'bg-white text-emerald-800 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      ✓ Tutup Buku
+                    </button>
+                  </div>
+
                   <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
                     <button
                       type="button"
@@ -2113,6 +2295,17 @@ export default function AdminDashboardPage() {
                       Semua Riwayat Tanggal
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckLiveShiftsOnly(false)}
+                    disabled={liveChecking}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition cursor-pointer disabled:opacity-60"
+                    title="Tarik status buka/tutup shift & rekap terbaru saja (tanpa struk)"
+                  >
+                    <RotateCcw className={`w-3 h-3 ${liveChecking ? 'animate-spin' : ''}`} />
+                    <span>{liveChecking ? 'Cek...' : 'Cek Live'}</span>
+                  </button>
 
                   {(() => {
                     const rowAudits = filteredShiftHistory.map((s) => ({

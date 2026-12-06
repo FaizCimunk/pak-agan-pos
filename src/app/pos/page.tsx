@@ -434,13 +434,12 @@ export default function PosPage() {
     window.addEventListener('pak_agan_open_bills_updated', handleStorageUpdate);
     window.addEventListener('storage', handleStorageUpdate);
 
-    // Auto-flush antrean tutup shift / belanja saat kembali online (Mode Offline Penuh dilewati total!)
     const handleOnline = async () => {
       if (isStandaloneOfflineMode()) return;
       try {
         const res = await db.syncAllOfflineQueues();
         if (res.syncedCount > 0) {
-          console.log(`[POS] Tersinkronisasi ${res.syncedCount} antrean tutup shift/belanja ke Cloud.`);
+          console.log(`[POS] Tersinkronisasi ${res.syncedCount} antrean buka/tutup shift & belanja ke Cloud.`);
           scheduleSalesSync();
         }
       } catch (err) {
@@ -448,7 +447,14 @@ export default function PosPage() {
       }
     };
 
+    const handleVisibilityResume = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && navigator.onLine) {
+        void handleOnline();
+      }
+    };
+
     window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityResume);
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       handleOnline();
     }
@@ -460,6 +466,7 @@ export default function PosPage() {
       window.removeEventListener('pak_agan_open_bills_updated', handleStorageUpdate);
       window.removeEventListener('storage', handleStorageUpdate);
       window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityResume);
     };
   }, [currentCabang?.id, syncPosSalesOnly]);
 

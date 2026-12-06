@@ -3745,16 +3745,31 @@ export class PosDatabase {
             else transfer += amt;
           }
         } else {
-          // Mode non-realtime: rincian struk disimpan di HP kasir, sehingga angka tutup buku diambil dari ringkasan shift + rekap_penjualan_harian
-          const opDate = getShiftOperationalDate(s);
-          const rec = rekapRes.list.find(r => r.tanggal === opDate && isBranchMatch(r.cabang_id, s.cabang_id));
-          tunai = Number(s.total_tunai_masuk || rec?.tunai_masuk || 0);
-          qris = Number(s.total_qris_masuk || rec?.qris_masuk || 0);
-          transfer = Number(s.total_transfer_masuk || rec?.transfer_masuk || 0);
-          shopee = Number(s.total_shopeefood_masuk || rec?.shopeefood_masuk || 0);
-          gofood = Number(s.total_gofood_masuk || rec?.gofood_masuk || 0);
-          grab = Number(s.total_grabfood_masuk || rec?.grabfood_masuk || 0);
-          trxCount = Number(s.total_transaksi_shift || rec?.jumlah_nota || 0);
+          // Mode non-realtime: rincian struk disimpan di HP kasir, sehingga angka tutup buku diambil dari ringkasan shift
+          // (dan fallback ke rekap_penjualan_harian HANYA untuk shift yang sudah tutup bila kolom shift belum terisi)
+          tunai = Number(s.total_tunai_masuk || 0);
+          qris = Number(s.total_qris_masuk || 0);
+          transfer = Number(s.total_transfer_masuk || 0);
+          shopee = Number(s.total_shopeefood_masuk || 0);
+          gofood = Number(s.total_gofood_masuk || 0);
+          grab = Number(s.total_grabfood_masuk || 0);
+          trxCount = Number(s.total_transaksi_shift || 0);
+
+          if (s.status === 'closed') {
+            const opDate = getShiftOperationalDate(s);
+            const rec = rekapRes.list.find(r => r.tanggal === opDate && isBranchMatch(r.cabang_id, s.cabang_id));
+            if (rec) {
+              if (tunai === 0 && qris === 0 && transfer === 0) {
+                tunai = Number(rec.tunai_masuk || 0);
+                qris = Number(rec.qris_masuk || 0);
+                transfer = Number(rec.transfer_masuk || 0);
+              }
+              if (shopee === 0) shopee = Number(rec.shopeefood_masuk || 0);
+              if (gofood === 0) gofood = Number(rec.gofood_masuk || 0);
+              if (grab === 0) grab = Number(rec.grabfood_masuk || 0);
+              if (trxCount === 0) trxCount = Number(rec.jumlah_nota || 0);
+            }
+          }
         }
 
         const shiftExpApproved = expenses.filter(e => {
@@ -3789,7 +3804,15 @@ export class PosDatabase {
           .filter(e => e.jenis === 'kasbon' && e.metode_pencairan !== 'transfer')
           .reduce((sum, e) => sum + Number(e.nominal || 0), 0);
 
-        const saldoSistem = s.modal_awal + tunai - belanjaApp - kasbonApp;
+        const calculatedSaldoSistem = s.modal_awal + tunai - belanjaApp - kasbonApp;
+        const saldoSistem =
+          shiftTrx.length === 0 &&
+          s.status === 'closed' &&
+          tunai === 0 &&
+          Number(s.saldo_akhir_sistem || 0) > 0 &&
+          shiftExpApproved.length === 0
+            ? Number(s.saldo_akhir_sistem || 0)
+            : calculatedSaldoSistem;
         const fisik = Number(s.saldo_akhir_fisik || 0);
         const branchObj = cabangs.find(c => isBranchMatch(c.id, s.cabang_id));
         const karObj = karyawans.find(k => k.id === s.karyawan_id);
@@ -4284,6 +4307,139 @@ export class PosDatabase {
     return combined;
   }
 
+  private mergeCloudCabangStatusIntoCache(rows: any[]): boolean {
+    const statusMap = new Map<string, { status_toko?: any; last_status_at?: string | null }>();
+    for (const row of rows) {
+      if (row?.id) statusMap.set(row.id, row);
+    }
+    const currentCabang = loadLocal<Cabang[]>(STORAGE_KEYS.CABANG, []);
+    if (currentCabang.length === 0) return false;
+    const nextCabang = currentCabang.map((c) => {
+      const branchKey = getBranchUuid(c.id) || c.id;
+      const patch = statusMap.get(c.id) || statusMap.get(branchKey);
+      return patch
+        ? {
+            ...c,
+            status_toko: patch.status_toko ?? c.status_toko,
+            last_status_at: patch.last_status_at ?? c.last_status_at,
+          }
+        : c;
+    });
+    saveLocalCache(STORAGE_KEYS.CABANG, nextCabang);
+    return true;
+  }
+
+  private mergeCloudShiftsIntoCache(rows: Shift[]): boolean {
+    const currentShifts = loadLocal<Shift[]>(STORAGE_KEYS.SHIFTS, []);
+    const mapShift = new Map<string, Shift>();
+    for (const s of currentShifts) mapShift.set(s.id, s);
+    for (const s of rows) {
+      if (!s?.id || this.isSyntheticAutoShift(s)) continue;
+      const existing = mapShift.get(s.id);
+      if (!existing || existing.status !== 'closed' || s.status === 'closed') {
+        mapShift.set(s.id, {
+          ...s,
+          catatan: stripShiftDeviceMarker(s.catatan) || null,
+          cabang_nama: resolveLiveBranchName(s.cabang_id, s.cabang_nama),
+        });
+      }
+    }
+    saveLocalCache(
+      STORAGE_KEYS.SHIFTS,
+      Array.from(mapShift.values()).sort((a, b) => new Date(b.waktu_buka).getTime() - new Date(a.waktu_buka).getTime())
+    );
+    return true;
+  }
+
+  private mergeCloudRekapIntoCache(rows: RekapPenjualanHarian[]): boolean {
+    const currentRekap = loadLocal<RekapPenjualanHarian[]>(STORAGE_KEYS.REKAP_HARIAN, []);
+    const mapRekap = new Map<string, RekapPenjualanHarian>();
+    const rekapKey = (r: RekapPenjualanHarian) => `${getBranchUuid(r.cabang_id) || r.cabang_id}::${r.tanggal}`;
+    for (const r of currentRekap) mapRekap.set(rekapKey(r), r);
+    for (const r of rows) {
+      if (!r?.cabang_id || !r?.tanggal) continue;
+      const key = rekapKey(r);
+      const existing = mapRekap.get(key);
+      if (!existing || Number(r.omzet_kotor || 0) >= Number(existing.omzet_kotor || 0) || (r.updated_at || '') >= (existing.updated_at || '')) {
+        mapRekap.set(key, r);
+      }
+    }
+    saveLocalCache(
+      STORAGE_KEYS.REKAP_HARIAN,
+      Array.from(mapRekap.values()).sort((a, b) => b.tanggal.localeCompare(a.tanggal))
+    );
+    return true;
+  }
+
+  /**
+   * Tarik super ringan HANYA status cabang, daftar shift (Buka & Tutup), dan rekap harian dari D1
+   * tanpa pernah menarik struk transaksi satuan/menu/payroll. Tersimpan di cache agar tetap terbaca saat offline.
+   */
+  async fetchLiveOutletShiftsOnly(
+    minCooldownMs = 8000
+  ): Promise<{ ok: boolean; checkedAt: string; reason?: 'offline' | 'cooldown' | 'error' }> {
+    const storedLast =
+      typeof window !== 'undefined' ? localStorage.getItem('pakagan_last_live_check_at') || '' : '';
+    if (!isSupabaseConfigured || !supabase || isNavigatorOffline() || isStandaloneOfflineMode()) {
+      return { ok: false, checkedAt: storedLast, reason: 'offline' };
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        const lastTs = Number(sessionStorage.getItem('pakagan_live_shift_poll_ts') || '0');
+        if (lastTs && Date.now() - lastTs < minCooldownMs) {
+          return { ok: false, checkedAt: storedLast, reason: 'cooldown' };
+        }
+        sessionStorage.setItem('pakagan_live_shift_poll_ts', String(Date.now()));
+      } catch {}
+    }
+
+    try {
+      const [cbgRes, shiftRes, rekapRes] = await Promise.all([
+        withQueryTimeout(
+          supabase
+            .from('cabang')
+            .select('id,status_toko,last_status_at')
+            .limit(20)
+        ),
+        withQueryTimeout(
+          supabase
+            .from('shift')
+            .select('*')
+            .order('waktu_buka', { ascending: false })
+            .limit(50)
+        ),
+        withQueryTimeout(
+          supabase
+            .from('rekap_penjualan_harian')
+            .select('*')
+            .order('tanggal', { ascending: false })
+            .limit(35)
+        ),
+      ]);
+
+      let touched = false;
+      if (!cbgRes.error && Array.isArray(cbgRes.data)) {
+        touched = this.mergeCloudCabangStatusIntoCache(cbgRes.data) || touched;
+      }
+      if (!shiftRes.error && Array.isArray(shiftRes.data)) {
+        touched = this.mergeCloudShiftsIntoCache(shiftRes.data as Shift[]) || touched;
+      }
+      if (!rekapRes.error && Array.isArray(rekapRes.data)) {
+        touched = this.mergeCloudRekapIntoCache(rekapRes.data as RekapPenjualanHarian[]) || touched;
+      }
+
+      const checkedAt = new Date().toISOString();
+      if (touched && typeof window !== 'undefined') {
+        try {
+          localStorage.setItem('pakagan_last_live_check_at', checkedAt);
+        } catch {}
+      }
+      return { ok: touched, checkedAt: touched ? checkedAt : storedLast };
+    } catch {
+      return { ok: false, checkedAt: storedLast, reason: 'error' };
+    }
+  }
+
   // Tarik super ringan HANYA delta terkini dari D1 (pending + status LIVE cabang + tutup shift + rekap harian; jeda 12 detik)
   async fetchLatestAdminDelta(minCooldownMs = 12000): Promise<boolean> {
     if (!isSupabaseConfigured || !supabase || isNavigatorOffline() || isStandaloneOfflineMode()) {
@@ -4392,67 +4548,27 @@ export class PosDatabase {
       }
 
       if (!cbgRes.error && Array.isArray(cbgRes.data)) {
-        const statusMap = new Map<string, { status_toko?: any; last_status_at?: string | null }>();
-        for (const row of cbgRes.data as any[]) {
-          if (row?.id) statusMap.set(row.id, row);
-        }
-        const currentCabang = loadLocal<Cabang[]>(STORAGE_KEYS.CABANG, []);
-        if (currentCabang.length > 0) {
-          const nextCabang = currentCabang.map((c) => {
-            const branchKey = getBranchUuid(c.id) || c.id;
-            const patch = statusMap.get(c.id) || statusMap.get(branchKey);
-            return patch
-              ? {
-                  ...c,
-                  status_toko: patch.status_toko ?? c.status_toko,
-                  last_status_at: patch.last_status_at ?? c.last_status_at,
-                }
-              : c;
-          });
-          saveLocalCache(STORAGE_KEYS.CABANG, nextCabang);
+        if (this.mergeCloudCabangStatusIntoCache(cbgRes.data)) {
           changed = true;
         }
       }
 
       if (!shiftRes.error && Array.isArray(shiftRes.data)) {
-        const currentShifts = loadLocal<Shift[]>(STORAGE_KEYS.SHIFTS, []);
-        const mapShift = new Map<string, Shift>();
-        for (const s of currentShifts) mapShift.set(s.id, s);
-        for (const s of shiftRes.data as Shift[]) {
-          if (!s?.id) continue;
-          const existing = mapShift.get(s.id);
-          if (!existing || existing.status !== 'closed' || s.status === 'closed') {
-            mapShift.set(s.id, {
-              ...s,
-              cabang_nama: resolveLiveBranchName(s.cabang_id, s.cabang_nama),
-            });
-          }
+        if (this.mergeCloudShiftsIntoCache(shiftRes.data as Shift[])) {
+          changed = true;
         }
-        saveLocalCache(
-          STORAGE_KEYS.SHIFTS,
-          Array.from(mapShift.values()).sort((a, b) => new Date(b.waktu_buka).getTime() - new Date(a.waktu_buka).getTime())
-        );
-        changed = true;
       }
 
       if (!rekapRes.error && Array.isArray(rekapRes.data)) {
-        const currentRekap = loadLocal<RekapPenjualanHarian[]>(STORAGE_KEYS.REKAP_HARIAN, []);
-        const mapRekap = new Map<string, RekapPenjualanHarian>();
-        const rekapKey = (r: RekapPenjualanHarian) => `${getBranchUuid(r.cabang_id) || r.cabang_id}::${r.tanggal}`;
-        for (const r of currentRekap) mapRekap.set(rekapKey(r), r);
-        for (const r of rekapRes.data as RekapPenjualanHarian[]) {
-          if (!r?.cabang_id || !r?.tanggal) continue;
-          const key = rekapKey(r);
-          const existing = mapRekap.get(key);
-          if (!existing || Number(r.omzet_kotor || 0) >= Number(existing.omzet_kotor || 0) || (r.updated_at || '') >= (existing.updated_at || '')) {
-            mapRekap.set(key, r);
-          }
+        if (this.mergeCloudRekapIntoCache(rekapRes.data as RekapPenjualanHarian[])) {
+          changed = true;
         }
-        saveLocalCache(
-          STORAGE_KEYS.REKAP_HARIAN,
-          Array.from(mapRekap.values()).sort((a, b) => b.tanggal.localeCompare(a.tanggal))
-        );
-        changed = true;
+      }
+
+      if (changed && typeof window !== 'undefined') {
+        try {
+          localStorage.setItem('pakagan_last_live_check_at', new Date().toISOString());
+        } catch {}
       }
 
       return changed;
@@ -6541,6 +6657,19 @@ export class PosDatabase {
     };
   }
 
+  private async markBranchStatusInCloud(branchUuid: string, statusToko: 'LIVE' | 'TUTUP'): Promise<void> {
+    if (!supabase || !branchUuid) return;
+    try {
+      await withQueryTimeout(
+        supabase
+          .from('cabang')
+          .update({ status_toko: statusToko, last_status_at: new Date().toISOString() })
+          .eq('id', branchUuid),
+        4000
+      );
+    } catch {}
+  }
+
   private async syncOpenShiftToCloud(shift: Shift, karUuid: string): Promise<boolean> {
     if (!isSupabaseConfigured || !supabase) return true;
     if (isNavigatorOffline()) return false;
@@ -6560,15 +6689,7 @@ export class PosDatabase {
         }])
       );
       if (!insertErr || isDuplicatePgError(insertErr)) {
-        try {
-          await withQueryTimeout(
-            supabase
-              .from('cabang')
-              .update({ status_toko: 'LIVE', last_status_at: new Date().toISOString() })
-              .eq('id', branchUuid),
-            4000
-          );
-        } catch {}
+        await this.markBranchStatusInCloud(branchUuid, 'LIVE');
         return true;
       }
 
@@ -6588,7 +6709,10 @@ export class PosDatabase {
             catatan: markerCatatan,
           }])
         );
-        if (!fbErr || isDuplicatePgError(fbErr)) return true;
+        if (!fbErr || isDuplicatePgError(fbErr)) {
+          await this.markBranchStatusInCloud(branchUuid, 'LIVE');
+          return true;
+        }
       }
       return false;
     } catch (e) {

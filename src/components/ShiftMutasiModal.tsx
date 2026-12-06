@@ -96,8 +96,9 @@ export function getShiftAuditSummary(
     else transfer += amt;
   }
 
-  // Fallback jika daftar transaksi historis belum lengkap di halaman ini
-  if (shiftTrx.length === 0 && (shift.total_transaksi_shift || 0) > 0) {
+  // Fallback jika daftar transaksi historis tidak ditarik di halaman Admin (mode hemat D1 tanpa struk):
+  // selalu gunakan ringkasan omzet yang tersimpan pada shift / rekap tutup buku.
+  if (shiftTrx.length === 0) {
     tunai = Number(shift.total_tunai_masuk || 0);
     qris = Number(shift.total_qris_masuk || 0);
     transfer = Number(shift.total_transfer_masuk || 0);
@@ -129,7 +130,15 @@ export function getShiftAuditSummary(
           .reduce((sum, e) => sum + Number(e.nominal || 0), 0)
       : Number(shift.total_kasbon_approved || 0);
 
-  const saldoSistem = Number(shift.modal_awal || 0) + tunai - belanjaLaciApproved - kasbonLaciApproved;
+  const calculatedSaldoSistem = Number(shift.modal_awal || 0) + tunai - belanjaLaciApproved - kasbonLaciApproved;
+  const saldoSistem =
+    shiftTrx.length === 0 &&
+    shift.status === 'closed' &&
+    tunai === 0 &&
+    Number(shift.saldo_akhir_sistem || 0) > 0 &&
+    shiftExpenses.length === 0
+      ? Number(shift.saldo_akhir_sistem || 0)
+      : calculatedSaldoSistem;
   const saldoFisik = Number(shift.saldo_akhir_fisik || 0);
   const selisih = shift.status === 'closed' ? saldoFisik - saldoSistem : 0;
   const isAutoClosedUnverified =
