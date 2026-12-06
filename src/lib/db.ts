@@ -1090,6 +1090,9 @@ export class PosDatabase {
   }
 
   async saveMenu(item: Partial<MenuItem>): Promise<MenuItem> {
+    if (isSupabaseConfigured && supabase && !isStandaloneOfflineMode() && isNavigatorOffline()) {
+      throw new Error('Koneksi internet diperlukan untuk menambah atau mengubah menu pusat agar kode menu 10 cabang tetap sinkron.');
+    }
     const current = await this.getMenuList();
     const prevSnapshot = [...current];
     let savedItem: MenuItem;
@@ -1251,6 +1254,9 @@ export class PosDatabase {
   }
 
   async deleteMenu(id: string): Promise<boolean> {
+    if (isSupabaseConfigured && supabase && !isStandaloneOfflineMode() && isNavigatorOffline()) {
+      throw new Error('Koneksi internet diperlukan untuk menghapus menu pusat agar sinkron di 10 cabang.');
+    }
     let current = await this.getMenuList();
     const prevSnapshot = [...current];
     const targetItem = current.find(m => m.id === id);
@@ -1587,13 +1593,29 @@ export class PosDatabase {
     karyawanId: string,
     data: { username?: string; pin?: string; password_plain?: string; is_locked?: boolean; nama?: string; telepon?: string }
   ): Promise<boolean> {
+    if (isSupabaseConfigured && supabase && !isStandaloneOfflineMode() && isNavigatorOffline()) {
+      throw new Error('Koneksi internet diperlukan untuk memperbarui username/sandi staf ke server.');
+    }
     const list = await this.getAllKaryawan();
+    const prevSnapshot = [...list];
+    const targetKarUuid = getKaryawanUuid(karyawanId);
+
+    const normalizedNewUsername = data.username ? data.username.toLowerCase().trim() : undefined;
+    if (normalizedNewUsername) {
+      const conflictUser = list.find(k => {
+        const isSameTarget = k.id === karyawanId || k.username === karyawanId || (targetKarUuid && getKaryawanUuid(k.id) === targetKarUuid);
+        return !isSameTarget && (k.username || '').toLowerCase().trim() === normalizedNewUsername;
+      });
+      if (conflictUser) {
+        throw new Error(`Username "${normalizedNewUsername}" sudah dipakai oleh staf "${conflictUser.nama}". Gunakan username lain.`);
+      }
+    }
+
     const activeSecret = data.password_plain || data.pin;
     let newHash: string | undefined = undefined;
     if (activeSecret) {
       newHash = await hashPin(activeSecret);
     }
-    const targetKarUuid = getKaryawanUuid(karyawanId);
     let updatedTarget: Karyawan | undefined;
     const updated = list.map(k => {
       const isMatch = k.id === karyawanId || k.username === karyawanId || (targetKarUuid && getKaryawanUuid(k.id) === targetKarUuid);
@@ -1602,7 +1624,7 @@ export class PosDatabase {
           ...k,
           ...(data.nama ? { nama: data.nama.trim() } : {}),
           ...(data.telepon ? { telepon: data.telepon.trim() } : {}),
-          ...(data.username ? { username: data.username.toLowerCase().trim() } : {}),
+          ...(normalizedNewUsername ? { username: normalizedNewUsername } : {}),
           ...(newHash ? { pin_hash: newHash } : {}),
           ...(activeSecret ? { password_plain: activeSecret } : {}),
           ...(typeof data.is_locked === 'boolean' ? { is_locked: data.is_locked } : {}),
@@ -1613,14 +1635,14 @@ export class PosDatabase {
     });
     saveLocal(STORAGE_KEYS.KARYAWAN, updated);
 
-    if (isSupabaseConfigured && supabase && updatedTarget) {
+    if (isSupabaseConfigured && supabase && !isStandaloneOfflineMode() && updatedTarget) {
       try {
-        const karUuid = getKaryawanUuid(karyawanId);
+        const karUuid = getKaryawanUuid(karyawanId) || (isValidUuid(updatedTarget.id) ? updatedTarget.id : null);
         if (karUuid) {
           const payload: any = {};
           if (data.nama) payload.nama = data.nama.trim();
           if (data.telepon) payload.telepon = data.telepon.trim();
-          if (data.username) payload.username = data.username.toLowerCase().trim();
+          if (normalizedNewUsername) payload.username = normalizedNewUsername;
           if (newHash) payload.pin_hash = newHash;
           if (activeSecret) {
             payload.password_plain = encodeKaryawanBankMarker(
@@ -1631,10 +1653,21 @@ export class PosDatabase {
             );
           }
           if (typeof data.is_locked === 'boolean') payload.is_locked = data.is_locked;
-          await supabase.from('karyawan').update(payload).eq('id', karUuid);
+          const { error } = await withQueryTimeout(
+            supabase.from('karyawan').update(payload).eq('id', karUuid),
+            12000
+          );
+          if (error) {
+            saveLocal(STORAGE_KEYS.KARYAWAN, prevSnapshot);
+            if (isDuplicatePgError(error)) {
+              throw new Error(`Username "${normalizedNewUsername || ''}" sudah terdaftar di server.`);
+            }
+            throw new Error(error.message || 'Gagal menyimpan pembaruan akun staf ke server.');
+          }
         }
-      } catch (e) {
-        console.warn('Supabase updateKaryawanCredentials error:', e);
+      } catch (e: any) {
+        saveLocal(STORAGE_KEYS.KARYAWAN, prevSnapshot);
+        throw new Error(e?.message || 'Gagal menyinkronkan akun staf ke server.');
       }
     }
 
@@ -1662,10 +1695,36 @@ export class PosDatabase {
     no_rekening?: string;
     atas_nama_rekening?: string;
   }): Promise<Karyawan> {
+    if (isSupabaseConfigured && supabase && !isStandaloneOfflineMode() && isNavigatorOffline()) {
+      throw new Error('Koneksi internet diperlukan untuk mendaftarkan karyawan baru agar sinkron di 10 cabang.');
+    }
     const list = await this.getAllKaryawan();
+    const prevSnapshot = [...list];
     const cleanPin = (data.pin || '1234').trim();
     const pinHashed = await hashPin(cleanPin);
-    const autoUsername = (data.username || data.nama.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'staf') + Math.floor(10 + Math.random() * 90);
+    const usedUsernames = new Set(list.map(k => (k.username || '').toLowerCase().trim()).filter(Boolean));
+
+    let autoUsername = '';
+    if (data.username && data.username.trim()) {
+      const requested = data.username.trim().toLowerCase();
+      if (usedUsernames.has(requested)) {
+        throw new Error(`Username "${requested}" sudah dipakai karyawan lain. Gunakan username lain.`);
+      }
+      autoUsername = requested;
+    } else {
+      const baseSlug = data.nama.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'staf';
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const suffix = Math.floor(100 + Math.random() * 900);
+        const candidate = `${baseSlug}${suffix}`;
+        if (!usedUsernames.has(candidate)) {
+          autoUsername = candidate;
+          break;
+        }
+      }
+      if (!autoUsername) {
+        autoUsername = `${baseSlug}${Date.now().toString().slice(-4)}`;
+      }
+    }
     const newId = generateUUID();
     const branchUuid = getBranchUuid(data.cabang_id) || data.cabang_id;
     const cleanPassPlain = data.password_plain || cleanPin || '1234';
@@ -1700,7 +1759,7 @@ export class PosDatabase {
     list.push(newK);
     saveLocal(STORAGE_KEYS.KARYAWAN, list);
 
-    if (isSupabaseConfigured && supabase) {
+    if (isSupabaseConfigured && supabase && !isStandaloneOfflineMode()) {
       try {
         const supabaseBranchUuid = getBranchUuid(data.cabang_id) || CABANG_MAP_INFO[0].uuid;
         const encodedPass = encodeKaryawanBankMarker(cleanPassPlain, bankNama, noRekening, atasNamaRek);
@@ -1724,12 +1783,20 @@ export class PosDatabase {
           plafon_kasbon: newK.plafon_kasbon,
           is_active: true,
         };
-        const { error } = await supabase.from('karyawan').insert([supabasePayload]);
+        const { error } = await withQueryTimeout(
+          supabase.from('karyawan').insert([supabasePayload]),
+          12000
+        );
         if (error) {
-          console.warn('Supabase createKaryawan fallback local:', error.message);
+          saveLocal(STORAGE_KEYS.KARYAWAN, prevSnapshot);
+          if (isDuplicatePgError(error)) {
+            throw new Error(`Username atau ID karyawan "${autoUsername}" sudah terdaftar di server. Silakan simpan ulang.`);
+          }
+          throw new Error(error.message || 'Gagal mendaftarkan karyawan ke server.');
         }
-      } catch (e) {
-        console.warn('Supabase createKaryawan fallback local:', e);
+      } catch (e: any) {
+        saveLocal(STORAGE_KEYS.KARYAWAN, prevSnapshot);
+        throw new Error(e?.message || 'Gagal menyinkronkan karyawan baru ke server.');
       }
     }
 
@@ -1952,7 +2019,11 @@ export class PosDatabase {
       telepon?: string;
     }
   ): Promise<boolean> {
+    if (isSupabaseConfigured && supabase && !isStandaloneOfflineMode() && isNavigatorOffline()) {
+      throw new Error('Koneksi internet diperlukan untuk memperbarui tarif upah & rekening karyawan ke server.');
+    }
     const list = await this.getAllKaryawan();
+    const prevSnapshot = [...list];
     const targetKarUuid = getKaryawanUuid(karyawanId);
     let targetAfter: Karyawan | null = null;
     const updated = list.map(k => {
@@ -1963,7 +2034,7 @@ export class PosDatabase {
     });
     saveLocal(STORAGE_KEYS.KARYAWAN, updated);
 
-    if (isSupabaseConfigured && supabase) {
+    if (isSupabaseConfigured && supabase && !isStandaloneOfflineMode()) {
       try {
         const karUuid = targetKarUuid || (isValidUuid(karyawanId) ? karyawanId : null);
         if (karUuid && targetAfter) {
@@ -1980,10 +2051,18 @@ export class PosDatabase {
             ...(data.telepon !== undefined ? { telepon: data.telepon } : {}),
             password_plain: encodeKaryawanBankMarker(t.password_plain, t.bank_nama, t.no_rekening, t.atas_nama_rekening),
           };
-          await supabase.from('karyawan').update(supPayload).eq('id', karUuid);
+          const { error } = await withQueryTimeout(
+            supabase.from('karyawan').update(supPayload).eq('id', karUuid),
+            12000
+          );
+          if (error) {
+            saveLocal(STORAGE_KEYS.KARYAWAN, prevSnapshot);
+            throw new Error(error.message || 'Gagal menyimpan upah karyawan ke server.');
+          }
         }
-      } catch (e) {
-        console.warn('Supabase updateKaryawanSalary error:', e);
+      } catch (e: any) {
+        saveLocal(STORAGE_KEYS.KARYAWAN, prevSnapshot);
+        throw new Error(e?.message || 'Gagal menyinkronkan upah karyawan ke server.');
       }
     }
 
@@ -2285,14 +2364,15 @@ export class PosDatabase {
     if (this.isCloudAllowed() && supabase) {
       const syncedOk = await this.syncAbsensiEntriesToCloud(entries);
       if (!syncedOk && entries.length > 0) {
-        const first = entries[0];
-        await queueOfflineOp({
-          id: `abs-${first.cabang_id}-${entries.length === 1 ? first.karyawan_id : 'batch'}-${first.tanggal}`,
-          type: 'save_absensi',
-          cabang_id: first.cabang_id,
-          created_at: new Date().toISOString(),
-          payload: entries,
-        });
+        for (const entry of entries) {
+          await queueOfflineOp({
+            id: `abs-${entry.cabang_id}-${entry.karyawan_id}-${entry.tanggal}`,
+            type: 'save_absensi',
+            cabang_id: entry.cabang_id,
+            created_at: new Date().toISOString(),
+            payload: [entry],
+          });
+        }
       }
     }
 

@@ -346,15 +346,21 @@ export function formatTanggal(dateString?: string | null): string {
   }).format(date);
 }
 
-// Generate Invoice Number: INV/YYYYMMDD/CBGXX/XXXX
+// Generate Invoice Number WIB Anti-Bentrok 10 Cabang: INV/YYYYMMDD/CBGXX/HHMMRRRR
 export function generateInvoiceNumber(cabangKode: string): string {
   const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
+  const wibDate = toWibDateString(now).replace(/-/g, '') || `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  const wibTimeParts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Jakarta',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const hh = wibTimeParts.find(p => p.type === 'hour')?.value || String(now.getHours()).padStart(2, '0');
+  const mm = wibTimeParts.find(p => p.type === 'minute')?.value || String(now.getMinutes()).padStart(2, '0');
   const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-  const cleanKode = cabangKode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-  return `INV/${yyyy}${mm}${dd}/${cleanKode}/${randomSuffix}`;
+  const cleanKode = cabangKode.replace(/[^A-Za-z0-9]/g, '').toUpperCase() || 'CBG';
+  return `INV/${wibDate}/${cleanKode}/${hh}${mm}${randomSuffix}`;
 }
 
 // SHA-256 Hash helper for PIN verification
