@@ -22,7 +22,7 @@ import {
   DEFAULT_OWNER_WHATSAPP,
   OWNER_WHATSAPP_STORAGE_KEY,
 } from '@/lib/db';
-import { formatRupiah, getTodayDateString, toWibDateString, toWibBusinessDateString } from '@/lib/utils';
+import { formatRupiah, getTodayDateString, toWibDateString, toWibBusinessDateString, openExternalWhatsAppUrl } from '@/lib/utils';
 
 interface BranchAttendanceModalProps {
   cabang: Cabang;
@@ -464,6 +464,7 @@ export default function BranchAttendanceModal({
                 href={buildAttendanceWhatsAppUrl()}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => openExternalWhatsAppUrl(buildAttendanceWhatsAppUrl(), e)}
                 className="w-full py-2.5 px-4 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] text-white font-black text-xs flex items-center justify-center gap-2 shadow-sm transition-all btn-tactile"
               >
                 <MessageCircle className="w-4 h-4 fill-white" />
@@ -510,6 +511,7 @@ export default function BranchAttendanceModal({
                 href={buildAttendanceWhatsAppUrl()}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => openExternalWhatsAppUrl(buildAttendanceWhatsAppUrl(), e)}
                 className="px-3 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] text-white font-black text-xs shadow-sm transition-all btn-tactile flex items-center space-x-1"
                 title="Kirim daftar absensi + keterangan langsung ke WhatsApp Owner"
               >

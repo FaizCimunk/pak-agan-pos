@@ -345,6 +345,9 @@ export default function AdminDashboardPage() {
 
       const sessionScope = 'admin_master';
       const offlineOnly = !forceCloud && hasSessionPulled(sessionScope);
+      if (offlineOnly) {
+        await db.fetchLatestPendingApprovals();
+      }
 
       const [cabangs, menus, kars, trxs, expenses, payrolls, abs, fcPayments, rekapRes, tabLogs] = await Promise.all([
         db.getCabangList({ offlineOnly }),
@@ -538,6 +541,17 @@ export default function AdminDashboardPage() {
   const navigateToApproval = (sub: 'presensi' | 'belanja' = 'belanja') => {
     setActiveTab('approval');
     setApprovalSubTab(sub);
+    void (async () => {
+      const updatedPending = await db.fetchLatestPendingApprovals();
+      if (updatedPending) {
+        const [expenses, abs] = await Promise.all([
+          db.getPengeluaranList(undefined, { offlineOnly: true }),
+          db.getAbsensiList(undefined, undefined, undefined, { offlineOnly: true }),
+        ]);
+        setExpenseList(expenses);
+        setAbsensiList(abs);
+      }
+    })();
   };
 
   // Total Pengeluaran / Belanja Toko disetujui pada tanggal terpilih (pengganti Kasbon Berjalan)
@@ -584,7 +598,17 @@ export default function AdminDashboardPage() {
         const matchApproval = absensiApprovalFilter === 'all' || appStatus === absensiApprovalFilter;
         return matchBranch && matchDate && matchApproval;
       })
-      .sort((a, b) => new Date(b.tanggal).getTime() - new Date(a.tanggal).getTime());
+      .sort((a, b) => {
+        const rank = (x: Absensi) => {
+          const st = x.approval_status || 'approved';
+          return st === 'pending' ? 0 : st === 'approved' ? 1 : 2;
+        };
+        const rDiff = rank(a) - rank(b);
+        if (rDiff !== 0) return rDiff;
+        const tDiff = new Date(b.tanggal).getTime() - new Date(a.tanggal).getTime();
+        if (!isNaN(tDiff) && tDiff !== 0) return tDiff;
+        return (b.created_at || '').localeCompare(a.created_at || '');
+      });
   }, [absensiList, selectedCabangId, absensiDateFilterMode, selectedAbsensiDate, absensiApprovalFilter]);
 
   // Filtered Approval Expenses dengan Jejak Audit Tanggal Pengajuan Asli & Filter Status

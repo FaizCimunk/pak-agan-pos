@@ -21,7 +21,7 @@ import {
   OWNER_WHATSAPP_STORAGE_KEY,
 } from '@/lib/db';
 import { printerService } from '@/lib/printer';
-import { formatRupiah, formatNominal, parseNominal, toWibDateString } from '@/lib/utils';
+import { formatRupiah, formatNominal, parseNominal, toWibDateString, openExternalWhatsAppUrl } from '@/lib/utils';
 
 interface ShiftCloseModalProps {
   shift: Shift;
@@ -274,6 +274,7 @@ export default function ShiftCloseModal({
               href={waHref}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => openExternalWhatsAppUrl(waHref, e)}
               className="w-full py-3 px-4 rounded-2xl bg-[#25D366] hover:bg-[#1EBE5D] text-white font-black text-xs shadow-lg shadow-emerald-600/25 flex items-center justify-center gap-2 transition-all btn-tactile"
             >
               <MessageCircle className="w-4 h-4" />

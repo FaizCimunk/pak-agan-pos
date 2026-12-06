@@ -30,7 +30,8 @@ import {
   formatWaktu, 
   generateWhatsAppApprovalLink,
   toWibBusinessDateString,
-  getShiftOperationalDate
+  getShiftOperationalDate,
+  openExternalWhatsAppUrl
 } from '@/lib/utils';
 
 interface ExpenseRequestModalProps {
@@ -179,7 +180,7 @@ export default function ExpenseRequestModal({
         ? 'MODE OFFLINE PENUH (Catatan Lokal HP - Tidak Masuk Dashboard)'
         : 'MODE ONLINE (Terkirim ke Dashboard Pusat)',
     });
-    window.open(url, '_blank');
+    openExternalWhatsAppUrl(url);
   };
 
   return (

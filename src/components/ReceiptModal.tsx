@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Printer, ArrowRight, MessageCircle, ChevronDown, ChevronUp, X, CheckCircle2, AlertCircle, UtensilsCrossed } from 'lucide-react';
 import { Transaksi, Cabang } from '@/lib/types';
 import { printerService } from '@/lib/printer';
-import { formatRupiah, formatWaktu } from '@/lib/utils';
+import { formatRupiah, formatWaktu, openExternalWhatsAppUrl } from '@/lib/utils';
 import KitchenTicketModal from './KitchenTicketModal';
 
 interface ReceiptModalProps {
@@ -99,7 +99,7 @@ export default function ReceiptModal({
       `*Hubungi: 088221511946*`
     ].join('\n');
 
-    window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank');
+    openExternalWhatsAppUrl(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`);
   };
 
   return (

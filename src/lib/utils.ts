@@ -526,3 +526,19 @@ export function formatTanggalId(dateInput?: string | Date | null): string {
   const [yyyy, mm, dd] = normalized.split('-');
   return `${dd}-${mm}-${yyyy}`;
 }
+
+// Buka link eksternal (WhatsApp/Download) aman di Browser Web maupun Native Android APK (v1.0.5+)
+export function openExternalWhatsAppUrl(url: string, event?: { preventDefault: () => void }): void {
+  if (typeof window === 'undefined' || !url) return;
+  const bridge = (window as any).ReactNativeWebView;
+  if (bridge && typeof bridge.postMessage === 'function') {
+    event?.preventDefault();
+    try {
+      bridge.postMessage(JSON.stringify({ type: 'OPEN_EXTERNAL_URL', url }));
+      return;
+    } catch {}
+  }
+  if (!event) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
