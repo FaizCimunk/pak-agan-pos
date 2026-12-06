@@ -1356,10 +1356,19 @@ export class PosDatabase {
         const branchUuid = getBranchUuid(cabangId);
         const karUuid = getKaryawanUuid(karyawanId);
         if (karUuid && branchUuid) {
-          await supabase.from('karyawan').update({ cabang_id: branchUuid }).eq('id', karUuid);
+          const { error } = await withQueryTimeout(
+            supabase.from('karyawan').update({ cabang_id: branchUuid }).eq('id', karUuid),
+            12000
+          );
+          if (error) {
+            throw new Error(error.message || 'Gagal menyimpan ploting cabang ke server.');
+          }
         }
-      } catch (e) {
-        console.warn('Supabase assignKaryawanCabang fallback local:', e);
+      } catch (e: any) {
+        if (!isNavigatorOffline()) {
+          throw new Error(e?.message || 'Gagal menyinkronkan ploting cabang ke server.');
+        }
+        console.warn('Supabase assignKaryawanCabang offline fallback local:', e);
       }
     }
 
@@ -1842,6 +1851,13 @@ export class PosDatabase {
         // e. Hapus shift cabang ini
         await supabase.from('shift').delete().eq('cabang_id', targetUuid);
 
+        // e2. Hapus rekap penjualan harian & reset status LIVE cabang ini
+        await supabase.from('rekap_penjualan_harian').delete().eq('cabang_id', targetUuid);
+        await supabase
+          .from('cabang')
+          .update({ status_toko: 'TUTUP', last_status_at: new Date().toISOString() })
+          .eq('id', targetUuid);
+
         // f. Hapus staf karyawan non-owner di cabang ini
         const { data: staffList } = await supabase.from('karyawan').select('id, nama, role').eq('cabang_id', targetUuid);
         if (Array.isArray(staffList)) {
@@ -1886,11 +1902,27 @@ export class PosDatabase {
       const remainingTx = localTx.filter(t => !isBranchMatch(t.cabang_id, cabangId));
       saveLocal(STORAGE_KEYS.TRANSAKSI, remainingTx);
 
-      // Hapus shift cabang ini
+      // Hapus shift & rekap penjualan harian cabang ini
       const localShift = loadLocal<any[]>(STORAGE_KEYS.SHIFTS, []);
       const remainingShift = localShift.filter(s => !isBranchMatch(s.cabang_id, cabangId));
       saveLocal(STORAGE_KEYS.SHIFTS, remainingShift);
       saveLocal(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + cabangId, null);
+      const branchUuidLocal = getBranchUuid(cabangId);
+      if (branchUuidLocal) {
+        saveLocal(STORAGE_KEYS.ACTIVE_SHIFT_PREFIX + branchUuidLocal, null);
+      }
+
+      const localRekaps = loadLocal<RekapPenjualanHarian[]>(STORAGE_KEYS.REKAP_HARIAN, []);
+      const remainingRekaps = localRekaps.filter(r => !isBranchMatch(r.cabang_id, cabangId));
+      saveLocalCache(STORAGE_KEYS.REKAP_HARIAN, remainingRekaps);
+
+      const localCabangs = loadLocal<Cabang[]>(STORAGE_KEYS.CABANG, []);
+      if (localCabangs.length > 0) {
+        const updatedCabangs = localCabangs.map(c =>
+          isBranchMatch(c.id, cabangId) ? { ...c, status_toko: 'TUTUP' as const } : c
+        );
+        saveLocalCache(STORAGE_KEYS.CABANG, updatedCabangs);
+      }
     } catch (_) {}
 
     if (typeof window !== 'undefined') {
@@ -3232,10 +3264,28 @@ export class PosDatabase {
   }
 
   // Hapus shift (untuk membersihkan shift uji coba atau duplikat)
-  async deleteShift(shiftId: string): Promise<boolean> {
+  async deleteShift(shiftId: string, shiftSnapshot?: Shift): Promise<boolean> {
     const shifts = loadLocal<Shift[]>(STORAGE_KEYS.SHIFTS, []);
+    let targetShift: Shift | undefined = shiftSnapshot || shifts.find(s => s.id === shiftId);
+
+    if (!targetShift && this.isCloudAllowed() && supabase && isValidUuid(shiftId)) {
+      try {
+        const { data } = await withQueryTimeout(
+          supabase.from('shift').select('*').eq('id', shiftId).maybeSingle(),
+          8000
+        );
+        if (data) targetShift = data as Shift;
+      } catch {}
+    }
+
     const updated = shifts.filter(s => s.id !== shiftId);
     saveLocal(STORAGE_KEYS.SHIFTS, updated);
+
+    const localTrxBefore = loadLocal<Transaksi[]>(STORAGE_KEYS.TRANSAKSI, []);
+    const remainingLocalTrx = localTrxBefore.filter(t => t.shift_id !== shiftId);
+    if (remainingLocalTrx.length !== localTrxBefore.length) {
+      saveLocal(STORAGE_KEYS.TRANSAKSI, remainingLocalTrx);
+    }
 
     // Bersihkan juga dari active shift jika shift ini tersimpan sebagai aktif
     for (const c of CABANG_MAP_INFO) {
@@ -3256,9 +3306,210 @@ export class PosDatabase {
 
     if (this.isCloudAllowed() && supabase && isValidUuid(shiftId)) {
       try {
-        await supabase.from('shift').delete().eq('id', shiftId);
+        await withQueryTimeout(supabase.from('shift').delete().eq('id', shiftId), 10000);
       } catch (e) {
         console.warn('Supabase deleteShift error:', e);
+      }
+    }
+
+    // Hitung ulang atau hapus rekap_penjualan_harian + status LIVE cabang agar shift tersisa tetap utuh
+    if (targetShift) {
+      const branchUuid = getBranchUuid(targetShift.cabang_id) || targetShift.cabang_id;
+      const opDate = getShiftOperationalDate(targetShift) || toWibDateString(targetShift.waktu_buka);
+
+      if (branchUuid && opDate) {
+        let remainingBranchShifts: Shift[] = updated.filter(s => isBranchMatch(s.cabang_id, branchUuid));
+        if (this.isCloudAllowed() && supabase && isValidUuid(branchUuid)) {
+          try {
+            const { data: cloudShifts, error: cloudShiftErr } = await withQueryTimeout(
+              supabase
+                .from('shift')
+                .select('*')
+                .eq('cabang_id', branchUuid)
+                .order('waktu_buka', { ascending: false })
+                .limit(100),
+              10000
+            );
+            if (!cloudShiftErr && Array.isArray(cloudShifts)) {
+              remainingBranchShifts = (cloudShifts as Shift[]).filter(s => s.id !== shiftId);
+            }
+          } catch {}
+        }
+
+        const hasOpenRemaining = remainingBranchShifts.some(s => s.status === 'open');
+        if (!hasOpenRemaining) {
+          const localCabangs = loadLocal<Cabang[]>(STORAGE_KEYS.CABANG, []);
+          const nowIso = new Date().toISOString();
+          if (localCabangs.length > 0) {
+            saveLocalCache(
+              STORAGE_KEYS.CABANG,
+              localCabangs.map(c =>
+                isBranchMatch(c.id, branchUuid) ? { ...c, status_toko: 'TUTUP' as const, last_status_at: nowIso } : c
+              )
+            );
+          }
+          if (this.isCloudAllowed() && supabase && isValidUuid(branchUuid)) {
+            try {
+              await withQueryTimeout(
+                supabase
+                  .from('cabang')
+                  .update({ status_toko: 'TUTUP', last_status_at: nowIso })
+                  .eq('id', branchUuid),
+                6000
+              );
+            } catch {}
+          }
+        }
+
+        const remainingClosedSameDate = remainingBranchShifts.filter(
+          s => s.status === 'closed' && (getShiftOperationalDate(s) || toWibDateString(s.waktu_buka)) === opDate
+        );
+
+        const existingLocalRekaps = loadLocal<RekapPenjualanHarian[]>(STORAGE_KEYS.REKAP_HARIAN, []);
+
+        if (remainingClosedSameDate.length === 0) {
+          // Tidak ada shift tutup tersisa di tanggal ini -> bersihkan total rekap hari tsb agar tidak muncul hantu omzet/fixed cost
+          const filteredLocal = existingLocalRekaps.filter(
+            r => !(r.tanggal === opDate && isBranchMatch(r.cabang_id, branchUuid))
+          );
+          saveLocalCache(STORAGE_KEYS.REKAP_HARIAN, filteredLocal);
+
+          if (this.isCloudAllowed() && supabase && isValidUuid(branchUuid)) {
+            try {
+              await withQueryTimeout(
+                supabase
+                  .from('rekap_penjualan_harian')
+                  .delete()
+                  .eq('tanggal', opDate)
+                  .eq('cabang_id', branchUuid),
+                10000
+              );
+            } catch (e) {
+              console.warn('Supabase deleteShift cleanup rekap error:', e);
+            }
+          }
+        } else if (targetShift.status === 'closed') {
+          // Masih ada shift closed lain di tanggal yang sama -> hitung ulang tepat dari shift yang tersisa
+          let tunai = 0;
+          let qris = 0;
+          let transfer = 0;
+          let shopee = 0;
+          let gofood = 0;
+          let grab = 0;
+          let batal = 0;
+          let jumlahNota = 0;
+          for (const rem of remainingClosedSameDate) {
+            tunai += Number(rem.total_tunai_masuk || 0);
+            qris += Number(rem.total_qris_masuk || 0);
+            transfer += Number(rem.total_transfer_masuk || 0);
+            shopee += Number(rem.total_shopeefood_masuk || 0);
+            gofood += Number(rem.total_gofood_masuk || 0);
+            grab += Number(rem.total_grabfood_masuk || 0);
+            batal += Number(rem.unpaid_bills_total || 0);
+            jumlahNota += Number(rem.total_transaksi_shift || 0);
+          }
+          const remainingOmzet = tunai + qris + transfer + shopee + gofood + grab;
+
+          let prevRekap: RekapPenjualanHarian | undefined = existingLocalRekaps.find(
+            r => r.tanggal === opDate && isBranchMatch(r.cabang_id, branchUuid)
+          );
+          if (this.isCloudAllowed() && supabase && isValidUuid(branchUuid)) {
+            try {
+              const { data: cloudRekap } = await withQueryTimeout(
+                supabase
+                  .from('rekap_penjualan_harian')
+                  .select('*')
+                  .eq('tanggal', opDate)
+                  .eq('cabang_id', branchUuid)
+                  .maybeSingle(),
+                8000
+              );
+              if (cloudRekap) prevRekap = cloudRekap as RekapPenjualanHarian;
+            } catch {}
+          }
+
+          let remainingHpp = 0;
+          const prevHpp = Number(prevRekap?.total_hpp || 0);
+          const prevOmzet = Number(prevRekap?.omzet_kotor || 0);
+          const deletedShiftTrx = localTrxBefore.filter(
+            t => t.shift_id === shiftId && isBranchMatch(t.cabang_id, branchUuid)
+          );
+          if (deletedShiftTrx.length > 0 && prevHpp > 0) {
+            try {
+              const menus = await this.getMenuList({ offlineOnly: true });
+              const delRows = this.computeRekapRowsFromData({
+                transactions: deletedShiftTrx,
+                shifts: [targetShift],
+                menus,
+                source: 'live_snapshot',
+              });
+              const delRow = delRows.find(r => r.tanggal === opDate && isBranchMatch(r.cabang_id, branchUuid));
+              if (delRow) {
+                remainingHpp = Math.max(0, prevHpp - Number(delRow.total_hpp || 0));
+              }
+            } catch {}
+          }
+          if (remainingHpp === 0 && prevHpp > 0 && prevOmzet > 0 && remainingOmzet > 0) {
+            remainingHpp = Math.max(
+              0,
+              Math.min(prevHpp, Math.round(prevHpp * (remainingOmzet / prevOmzet)))
+            );
+          }
+
+          const nowIso = new Date().toISOString();
+          const rebuiltRekap: RekapPenjualanHarian = {
+            id: prevRekap?.id || `${opDate}__${branchUuid}`,
+            tanggal: opDate,
+            cabang_id: branchUuid,
+            jumlah_nota: jumlahNota,
+            omzet_kotor: remainingOmzet,
+            total_hpp: remainingHpp,
+            tunai_masuk: tunai,
+            qris_masuk: qris,
+            transfer_masuk: transfer,
+            shopeefood_masuk: shopee,
+            gofood_masuk: gofood,
+            grabfood_masuk: grab,
+            kerugian_batal: batal,
+            sumber: 'live_snapshot',
+            archived_at: prevRekap?.archived_at || nowIso,
+            updated_at: nowIso,
+          };
+
+          const filteredLocal = existingLocalRekaps.filter(
+            r => !(r.tanggal === opDate && isBranchMatch(r.cabang_id, branchUuid))
+          );
+          filteredLocal.unshift(rebuiltRekap);
+          saveLocalCache(STORAGE_KEYS.REKAP_HARIAN, filteredLocal);
+
+          if (this.isCloudAllowed() && supabase && isValidUuid(branchUuid)) {
+            try {
+              const upsertPayload = {
+                tanggal: rebuiltRekap.tanggal,
+                cabang_id: rebuiltRekap.cabang_id,
+                jumlah_nota: rebuiltRekap.jumlah_nota,
+                omzet_kotor: rebuiltRekap.omzet_kotor,
+                total_hpp: rebuiltRekap.total_hpp,
+                tunai_masuk: rebuiltRekap.tunai_masuk,
+                qris_masuk: rebuiltRekap.qris_masuk,
+                transfer_masuk: rebuiltRekap.transfer_masuk,
+                shopeefood_masuk: rebuiltRekap.shopeefood_masuk,
+                gofood_masuk: rebuiltRekap.gofood_masuk,
+                grabfood_masuk: rebuiltRekap.grabfood_masuk,
+                kerugian_batal: rebuiltRekap.kerugian_batal,
+                sumber: rebuiltRekap.sumber,
+                archived_at: rebuiltRekap.archived_at,
+                updated_at: rebuiltRekap.updated_at,
+              };
+              await withQueryTimeout(
+                supabase.from('rekap_penjualan_harian').upsert([upsertPayload], { onConflict: 'tanggal,cabang_id' }),
+                10000
+              );
+            } catch (e) {
+              console.warn('Supabase deleteShift update rekap error:', e);
+            }
+          }
+        }
       }
     }
 

@@ -2256,8 +2256,12 @@ export default function AdminDashboardPage() {
                                   type="button"
                                   onClick={async () => {
                                     if (confirm(`Hapus data shift tanggal ${formatTanggalId(shiftDate)} (${shift.karyawan_nama || 'Kasir'})?`)) {
-                                      await db.deleteShift(shift.id);
-                                      await refreshAllData();
+                                      try {
+                                        await db.deleteShift(shift.id, shift);
+                                        await refreshAllData();
+                                      } catch (err: any) {
+                                        alert(`Gagal menghapus shift: ${err?.message || 'Cek koneksi internet'}`);
+                                      }
                                     }
                                   }}
                                   title="Hapus Data Shift Ini"
@@ -4432,11 +4436,15 @@ export default function AdminDashboardPage() {
                 type="button"
                 onClick={async () => {
                   if (!targetBranchIdForPlot) return;
-                  await db.assignKaryawanCabang(selectedKaryawanForPlot.id, targetBranchIdForPlot);
-                  await refreshAllData();
-                  const targetBranchName = cabangList.find(c => c.id === targetBranchIdForPlot)?.nama;
-                  alert(`Berhasil memploting ${selectedKaryawanForPlot.nama} ke ${targetBranchName}!`);
-                  setSelectedKaryawanForPlot(null);
+                  try {
+                    await db.assignKaryawanCabang(selectedKaryawanForPlot.id, targetBranchIdForPlot);
+                    await refreshAllData();
+                    const targetBranchName = cabangList.find(c => c.id === targetBranchIdForPlot)?.nama;
+                    alert(`Berhasil memploting ${selectedKaryawanForPlot.nama} ke ${targetBranchName}!`);
+                    setSelectedKaryawanForPlot(null);
+                  } catch (err: any) {
+                    alert(`Gagal memploting staf ke server: ${err?.message || 'Cek koneksi internet'}`);
+                  }
                 }}
                 className="px-4 py-2 rounded-xl bg-brand-primary hover:bg-brand-dark text-white font-extrabold text-xs shadow-md shadow-brand-dark/20 btn-tactile transition-all"
               >
