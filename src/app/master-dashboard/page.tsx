@@ -19,6 +19,7 @@ import {
   LogOut,
   Store,
   UserCheck,
+  Trash2,
   Printer,
   RotateCcw,
 } from 'lucide-react';
@@ -55,8 +56,10 @@ export default function MasterDashboardPage() {
   const [editKasirPassword, setEditKasirPassword] = useState<string>('');
   const [savingCabang, setSavingCabang] = useState<boolean>(false);
 
-  // Utilitas Ringan
+  // Utilitas Ringan & Pembersihan
   const [syncingData, setSyncingData] = useState<boolean>(false);
+  const [cleaningD1, setCleaningD1] = useState<boolean>(false);
+  const [cleanupRetentionDays, setCleanupRetentionDays] = useState<90 | 180 | 365>(180);
   const [utilNotice, setUtilNotice] = useState<string | null>(null);
 
   const loadInitialData = async (forceCloud = false) => {
@@ -198,6 +201,49 @@ export default function MasterDashboardPage() {
   const handleDownloadPdfSummary = () => {
     if (typeof window === 'undefined') return;
     window.print();
+  };
+
+  const handleCleanupOldDataD1 = async () => {
+    const labelRange =
+      cleanupRetentionDays === 365
+        ? '1 Tahun (365 Hari)'
+        : cleanupRetentionDays === 180
+        ? '6 Bulan (180 Hari)'
+        : '3 Bulan (90 Hari)';
+    const ok = window.confirm(
+      `BERSIHKAN DATA OPERASIONAL LAMA (> ${labelRange}) DI D1?\n\n` +
+        `• Yang dibersihkan: data mentah absensi, belanja selesai & shift lama > ${cleanupRetentionDays} hari.\n` +
+        `• Rekap omzet harian, gaji (payroll), dompet staf, fixed cost, menu, cabang & staf TETAP UTUH AMAN.\n\nLanjutkan?`
+    );
+    if (!ok) return;
+
+    setCleaningD1(true);
+    setUtilNotice(null);
+    try {
+      const d1Base = (process.env.NEXT_PUBLIC_D1_API_URL || 'https://pak-agan-pos-api.serabibawel.workers.dev').replace(/\/+$/, '');
+      const res = await fetch(`${d1Base}/admin/cleanup-old-data`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true, retentionDays: cleanupRetentionDays }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        deletedAbsensi?: number;
+        deletedExpenses?: number;
+        deletedShifts?: number;
+      };
+      if (!res.ok || !json.ok) {
+        throw new Error(json?.message || 'Gagal membersihkan data lama di D1.');
+      }
+      setUtilNotice(
+        `Pembersihan D1 (> ${cleanupRetentionDays} hari) selesai: ${json.deletedAbsensi || 0} absensi, ${json.deletedExpenses || 0} belanja, & ${json.deletedShifts || 0} shift lama dibersihkan.`
+      );
+    } catch (err: any) {
+      setUtilNotice(`Gagal pembersihan D1: ${err?.message || 'Cek koneksi internet'}`);
+    } finally {
+      setCleaningD1(false);
+    }
   };
 
   const handleRestartAppCache = async () => {
@@ -478,7 +524,7 @@ export default function MasterDashboardPage() {
                 Download PDF, Sinkron &amp; Restart Cache Aman
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Download laporan akses ke PDF tanpa menyedot server, sinkron data cabang, atau segarkan cache browser tanpa menghapus data D1.
+                Download laporan akses ke PDF tanpa menyedot server, sinkron data cabang, segarkan cache browser, atau bersihkan log lama (&gt; 3–12 bulan) bila perlu.
               </p>
             </div>
           </div>
@@ -508,6 +554,28 @@ export default function MasterDashboardPage() {
               <RefreshCw className={`w-4 h-4 ${syncingData ? 'animate-spin' : ''}`} />
               <span>{syncingData ? 'Menyinkronkan...' : 'Sinkron Cabang (Jeda 20d)'}</span>
             </button>
+
+            <div className="inline-flex items-center gap-1.5 bg-slate-950/90 border border-rose-500/30 rounded-xl p-1">
+              <select
+                value={cleanupRetentionDays}
+                onChange={(e) => setCleanupRetentionDays(Number(e.target.value) as 90 | 180 | 365)}
+                className="bg-slate-900 text-rose-200 font-mono font-bold text-[11px] px-2.5 py-1.5 rounded-lg border border-slate-800 outline-none cursor-pointer"
+                title="Pilih batas umur log operasional yang akan dibersihkan"
+              >
+                <option value={90}>&gt; 3 Bulan (90 Hr)</option>
+                <option value={180}>&gt; 6 Bulan (180 Hr)</option>
+                <option value={365}>&gt; 1 Tahun (365 Hr)</option>
+              </select>
+              <button
+                type="button"
+                onClick={handleCleanupOldDataD1}
+                disabled={cleaningD1}
+                className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 disabled:opacity-50 text-rose-200 font-mono font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{cleaningD1 ? 'Membersihkan...' : 'Bersihkan D1'}</span>
+              </button>
+            </div>
 
             <button
               type="button"
