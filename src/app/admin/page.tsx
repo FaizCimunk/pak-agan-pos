@@ -346,7 +346,7 @@ export default function AdminDashboardPage() {
       const sessionScope = 'admin_master';
       const offlineOnly = !forceCloud && hasSessionPulled(sessionScope);
       if (offlineOnly) {
-        await db.fetchLatestPendingApprovals();
+        await db.fetchLatestAdminDelta();
       }
 
       const [cabangs, menus, kars, trxs, expenses, payrolls, abs, fcPayments, rekapRes, tabLogs] = await Promise.all([
@@ -1533,6 +1533,83 @@ export default function AdminDashboardPage() {
                 </button>
               </div>
             </div>
+
+            {/* BAR STATUS KASIR SEDANG BUKA (LIVE OUTLETS) — 0 KUOTA TAMBAHAN */}
+            {(() => {
+              const openShiftByBranch = new Map<string, Shift>();
+              for (const s of shiftList) {
+                if (s.status !== 'open') continue;
+                const matchedCabang = cabangList.find(c => isBranchMatch(c.id, s.cabang_id));
+                if (matchedCabang && !openShiftByBranch.has(matchedCabang.id)) {
+                  openShiftByBranch.set(matchedCabang.id, s);
+                }
+              }
+              const liveOutlets = cabangList.filter(
+                c => c.status_toko === 'LIVE' || (c.status_toko !== 'TUTUP' && openShiftByBranch.has(c.id))
+              );
+
+              return (
+                <div className="bg-white rounded-2xl border border-slate-200/80 shadow-soft-sm px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      liveOutlets.length > 0 ? 'bg-emerald-500 animate-pulse ring-4 ring-emerald-100' : 'bg-slate-300'
+                    }`} />
+                    <span className="text-xs font-extrabold text-slate-900">
+                      Status Kasir Outlet ({liveOutlets.length}/{cabangList.length || 10} Sedang Buka):
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {liveOutlets.length === 0 ? (
+                      <span className="text-[11px] font-semibold text-slate-400">
+                        Belum ada kasir cabang yang sedang membuka shift (semua TUTUP)
+                      </span>
+                    ) : (
+                      liveOutlets.map((c) => {
+                        const openShift = openShiftByBranch.get(c.id);
+                        const cashierObj = openShift?.karyawan_id
+                          ? karyawanList.find(k => k.id === openShift.karyawan_id)
+                          : null;
+                        const cashierName = openShift?.karyawan_nama || cashierObj?.nama || c.pj_nama || 'Kasir';
+                        const openHour = openShift?.waktu_buka
+                          ? new Intl.DateTimeFormat('en-GB', {
+                              timeZone: 'Asia/Jakarta',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              hour12: false,
+                            }).format(new Date(openShift.waktu_buka))
+                          : '';
+
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => setSelectedCabangId(selectedCabangId === c.id ? 'all' : c.id)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                              selectedCabangId === c.id
+                                ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                                : 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100'
+                            }`}
+                            title="Klik untuk filter cabang ini (atau klik lagi untuk semua cabang)"
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${
+                              selectedCabangId === c.id ? 'bg-amber-300' : 'bg-emerald-500 animate-pulse'
+                            }`} />
+                            <span>{c.kode}</span>
+                            <span className="font-semibold opacity-90">
+                              {c.nama.split('-')[1]?.trim() || c.nama}
+                            </span>
+                            <span className="text-[10px] opacity-75">
+                              ({cashierName}{openHour ? ` • ${openHour}` : ''})
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* BAGIAN 1 (SS 1): 4 KARTU KPI LAPORAN KASIR TERKINI (SINKRON DENGAN TANGGAL TERPILIH) */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

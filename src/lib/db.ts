@@ -4284,8 +4284,8 @@ export class PosDatabase {
     return combined;
   }
 
-  // Tarik super ringan HANYA antrean pengajuan pending dari D1 (hemat kuota, jeda 12 detik)
-  async fetchLatestPendingApprovals(minCooldownMs = 12000): Promise<boolean> {
+  // Tarik super ringan HANYA delta terkini dari D1 (pending + status LIVE cabang + tutup shift + rekap harian; jeda 12 detik)
+  async fetchLatestAdminDelta(minCooldownMs = 12000): Promise<boolean> {
     if (!isSupabaseConfigured || !supabase || isNavigatorOffline() || isStandaloneOfflineMode()) {
       return false;
     }
@@ -4300,38 +4300,60 @@ export class PosDatabase {
     }
 
     try {
-      const [expRes, absRes] = await Promise.all([
+      const [expRes, absRes, cbgRes, shiftRes, rekapRes] = await Promise.all([
         withQueryTimeout(
           supabase
             .from('pengeluaran_kasbon')
             .select('*')
-            .eq('status', 'pending')
             .order('tanggal', { ascending: false })
-            .limit(50)
+            .limit(25)
         ),
         withQueryTimeout(
           supabase
             .from('absensi')
             .select('*')
-            .eq('approval_status', 'pending')
             .order('tanggal', { ascending: false })
-            .limit(80)
+            .limit(35)
+        ),
+        withQueryTimeout(
+          supabase
+            .from('cabang')
+            .select('id,status_toko,last_status_at')
+            .limit(20)
+        ),
+        withQueryTimeout(
+          supabase
+            .from('shift')
+            .select('*')
+            .order('waktu_buka', { ascending: false })
+            .limit(25)
+        ),
+        withQueryTimeout(
+          supabase
+            .from('rekap_penjualan_harian')
+            .select('*')
+            .order('tanggal', { ascending: false })
+            .limit(25)
         ),
       ]);
 
       let changed = false;
 
       if (!expRes.error && Array.isArray(expRes.data)) {
-        const cloudPendingExp: PengeluaranKasbon[] = expRes.data.map((d: any) => ({
+        const cloudLatestExp: PengeluaranKasbon[] = expRes.data.map((d: any) => ({
           ...d,
           cabang_nama: resolveLiveBranchName(d.cabang_id, d.cabang_nama),
         }));
         const currentExp = loadLocal<PengeluaranKasbon[]>(STORAGE_KEYS.EXPENSES, []);
         const mapExp = new Map<string, PengeluaranKasbon>();
         for (const item of currentExp) mapExp.set(item.id, item);
-        for (const p of cloudPendingExp) {
+        for (const p of cloudLatestExp) {
           const existing = mapExp.get(p.id);
-          if (!existing || existing.status === 'pending') {
+          const localNewer =
+            existing &&
+            ((existing.approved_at && (!p.approved_at || existing.approved_at > p.approved_at)) ||
+              (existing.status !== 'pending' && p.status === 'pending'));
+          if (!localNewer) {
             mapExp.set(p.id, p);
           }
         }
@@ -4343,7 +4365,7 @@ export class PosDatabase {
       }
 
       if (!absRes.error && Array.isArray(absRes.data)) {
-        const cloudPendingAbs = absRes.data.map((d: any) => this.decodeAbsensiRecord(d));
+        const cloudLatestAbs = absRes.data.map((d: any) => this.decodeAbsensiRecord(d));
         const currentAbs = loadLocal<Absensi[]>(STORAGE_KEYS.ABSENSI, []);
         const getKey = (a: Absensi) => {
           const normKar = getKaryawanUuid(a.karyawan_id) || (a.karyawan_nama ? a.karyawan_nama.toLowerCase().trim() : a.karyawan_id);
@@ -4351,10 +4373,14 @@ export class PosDatabase {
         };
         const mapAbs = new Map<string, Absensi>();
         for (const item of currentAbs) mapAbs.set(getKey(item), item);
-        for (const p of cloudPendingAbs) {
+        for (const p of cloudLatestAbs) {
           const key = getKey(p);
           const existing = mapAbs.get(key);
-          if (!existing || !existing.approved_at) {
+          const localNewer =
+            existing &&
+            existing.approved_at &&
+            (!p.approved_at || existing.approved_at > p.approved_at);
+          if (!localNewer) {
             mapAbs.set(key, p);
           }
         }
@@ -4365,10 +4391,78 @@ export class PosDatabase {
         changed = true;
       }
 
+      if (!cbgRes.error && Array.isArray(cbgRes.data)) {
+        const statusMap = new Map<string, { status_toko?: any; last_status_at?: string | null }>();
+        for (const row of cbgRes.data as any[]) {
+          if (row?.id) statusMap.set(row.id, row);
+        }
+        const currentCabang = loadLocal<Cabang[]>(STORAGE_KEYS.CABANG, []);
+        if (currentCabang.length > 0) {
+          const nextCabang = currentCabang.map((c) => {
+            const branchKey = getBranchUuid(c.id) || c.id;
+            const patch = statusMap.get(c.id) || statusMap.get(branchKey);
+            return patch
+              ? {
+                  ...c,
+                  status_toko: patch.status_toko ?? c.status_toko,
+                  last_status_at: patch.last_status_at ?? c.last_status_at,
+                }
+              : c;
+          });
+          saveLocalCache(STORAGE_KEYS.CABANG, nextCabang);
+          changed = true;
+        }
+      }
+
+      if (!shiftRes.error && Array.isArray(shiftRes.data)) {
+        const currentShifts = loadLocal<Shift[]>(STORAGE_KEYS.SHIFTS, []);
+        const mapShift = new Map<string, Shift>();
+        for (const s of currentShifts) mapShift.set(s.id, s);
+        for (const s of shiftRes.data as Shift[]) {
+          if (!s?.id) continue;
+          const existing = mapShift.get(s.id);
+          if (!existing || existing.status !== 'closed' || s.status === 'closed') {
+            mapShift.set(s.id, {
+              ...s,
+              cabang_nama: resolveLiveBranchName(s.cabang_id, s.cabang_nama),
+            });
+          }
+        }
+        saveLocalCache(
+          STORAGE_KEYS.SHIFTS,
+          Array.from(mapShift.values()).sort((a, b) => new Date(b.waktu_buka).getTime() - new Date(a.waktu_buka).getTime())
+        );
+        changed = true;
+      }
+
+      if (!rekapRes.error && Array.isArray(rekapRes.data)) {
+        const currentRekap = loadLocal<RekapPenjualanHarian[]>(STORAGE_KEYS.REKAP_HARIAN, []);
+        const mapRekap = new Map<string, RekapPenjualanHarian>();
+        const rekapKey = (r: RekapPenjualanHarian) => `${getBranchUuid(r.cabang_id) || r.cabang_id}::${r.tanggal}`;
+        for (const r of currentRekap) mapRekap.set(rekapKey(r), r);
+        for (const r of rekapRes.data as RekapPenjualanHarian[]) {
+          if (!r?.cabang_id || !r?.tanggal) continue;
+          const key = rekapKey(r);
+          const existing = mapRekap.get(key);
+          if (!existing || Number(r.omzet_kotor || 0) >= Number(existing.omzet_kotor || 0) || (r.updated_at || '') >= (existing.updated_at || '')) {
+            mapRekap.set(key, r);
+          }
+        }
+        saveLocalCache(
+          STORAGE_KEYS.REKAP_HARIAN,
+          Array.from(mapRekap.values()).sort((a, b) => b.tanggal.localeCompare(a.tanggal))
+        );
+        changed = true;
+      }
+
       return changed;
     } catch {
       return false;
     }
+  }
+
+  async fetchLatestPendingApprovals(minCooldownMs = 12000): Promise<boolean> {
+    return this.fetchLatestAdminDelta(minCooldownMs);
   }
 
   async createPengeluaran(item: Omit<PengeluaranKasbon, 'id' | 'status' | 'is_settled' | 'tanggal'> & { tanggal?: string }): Promise<PengeluaranKasbon> {
