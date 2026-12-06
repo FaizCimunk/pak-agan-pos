@@ -38,7 +38,14 @@ import {
   Shield,
   Upload
 } from 'lucide-react';
-import { db, isBranchMatch } from '@/lib/db';
+import {
+  db,
+  isBranchMatch,
+  hasSessionPulled,
+  markSessionPulled,
+  canRunManualSync,
+  recordManualSync,
+} from '@/lib/db';
 import { Cabang, Karyawan, DatabaseHealthStats } from '@/lib/types';
 import { formatRupiah, formatTanggalId, toWibDateString } from '@/lib/utils';
 
@@ -126,23 +133,32 @@ export default function MasterDashboardPage() {
       setIsAuth(true);
     }
 
-    loadInitialData();
+    void loadInitialData(false, false);
   }, [router]);
 
-  const loadInitialData = async () => {
+  const loadInitialData = async (forceCloud = false, checkDbHealth = false) => {
     try {
-      setLoadingHealth(true);
+      if (checkDbHealth) setLoadingHealth(true);
       if (typeof window !== 'undefined') {
         setLocalSnapshotCounts(db.exportLocalBrowserSnapshot().counts);
       }
+      const sessionScope = 'master_dashboard';
+      const offlineOnly = !forceCloud && hasSessionPulled(sessionScope);
+
       const [karyawans, cabangs, healthStats] = await Promise.all([
-        db.getAllKaryawan(),
-        db.getAllCabang(),
-        db.getDatabaseHealthStats(90),
+        db.getAllKaryawan({ offlineOnly }),
+        db.getAllCabang({ offlineOnly }),
+        checkDbHealth ? db.getDatabaseHealthStats(90) : Promise.resolve(null),
       ]);
 
       setCabangList(cabangs);
-      setDbHealth(healthStats);
+      if (healthStats) {
+        setDbHealth(healthStats);
+      }
+
+      if (!offlineOnly && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        markSessionPulled(sessionScope);
+      }
 
       const owner = karyawans.find(k => k.role === 'owner' || k.username === 'pakagan');
       if (owner) {
@@ -155,8 +171,18 @@ export default function MasterDashboardPage() {
     } catch (e) {
       console.warn('Gagal memuat data master dashboard:', e);
     } finally {
-      setLoadingHealth(false);
+      if (checkDbHealth) setLoadingHealth(false);
     }
+  };
+
+  const handleManualCheckDbHealth = async () => {
+    const gate = canRunManualSync('master_health_check', 30000);
+    if (!gate.allowed) {
+      alert(`Kapasitas DB baru saja dicek. Tunggu ${gate.remainingSeconds} detik lagi untuk cek ulang (hemat kuota D1).`);
+      return;
+    }
+    recordManualSync('master_health_check');
+    await loadInitialData(true, true);
   };
 
   const handleLockRekapSnapshot = async () => {
@@ -870,14 +896,22 @@ SELECT cron.schedule('pakagan-auto-archive-90d', '0 21 * * 6', $$SELECT archive_
 
             <button
               type="button"
-              onClick={loadInitialData}
+              onClick={handleManualCheckDbHealth}
               disabled={loadingHealth}
-              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-mono font-bold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-center"
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-mono font-bold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-center disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingHealth ? 'animate-spin' : ''}`} />
-              <span>Segarkan Monitor</span>
+              <span>{loadingHealth ? 'Memeriksa D1...' : 'Cek Kapasitas DB'}</span>
             </button>
           </div>
+
+          {!dbHealth && (
+            <div className="p-4 rounded-2xl border border-slate-800 bg-slate-950/60 font-mono text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-slate-300">
+              <span>
+                🛡️ <strong className="text-emerald-300">Hemat Kuota D1 Aktif:</strong> penghitungan kapasitas 13 tabel tidak dijalankan otomatis saat buka/muat ulang halaman. Klik <strong className="text-cyan-300">Cek Kapasitas DB</strong> jika perlu memantau baris database.
+              </span>
+            </div>
+          )}
 
           {dbHealth && (
             <>

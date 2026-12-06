@@ -85,20 +85,33 @@ const STORAGE_KEYS = {
 const STANDALONE_OFFLINE_FLAG = 'pakagan_pos_standalone_offline_v1';
 const CABANG_SYNCED_FLAG = 'pakagan_cabang_synced_from_d1_v1';
 const SESSION_PULL_PREFIX = 'pakagan_session_pulled_v1_';
+const CROSS_RESTART_PULL_PREFIX = 'pakagan_pull_ts_v1_';
+const CROSS_RESTART_PULL_WINDOW_MS = 120 * 1000;
 const MANUAL_SYNC_TS_PREFIX = 'pakagan_manual_sync_ts_v1_';
 export const DEFAULT_OWNER_WHATSAPP = '081398431313';
 export const OWNER_WHATSAPP_STORAGE_KEY = 'pakagan_owner_wa_phone_v1';
 export const OFFLINE_CASHIER_NAME_KEY = 'pakagan_offline_cashier_name_v1';
 
 /**
- * Aturan Sekali Tarik Per Sesi:
- * Setelah data berhasil ditarik dari D1 pada tab/sesi ini, reload biasa atau refresh browser
- * membaca data lokal tanpa menarik ulang dari D1, sampai tombol Sinkron / Buka Kasir ditekan.
+ * Aturan Sekali Tarik Per Sesi & Anti-Restart Berulang:
+ * Setelah data berhasil ditarik dari D1 pada tab/sesi ini, reload biasa, refresh browser,
+ * maupun tutup-buka aplikasi / restart HP dalam 2 menit membaca data lokal tanpa menarik ulang dari D1,
+ * sampai tombol Sinkron / Buka Kasir ditekan.
  */
 export function hasSessionPulled(scope: string): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    return Boolean(sessionStorage.getItem(SESSION_PULL_PREFIX + scope));
+    if (sessionStorage.getItem(SESSION_PULL_PREFIX + scope)) {
+      return true;
+    }
+    const rawCrossTs = localStorage.getItem(CROSS_RESTART_PULL_PREFIX + scope);
+    if (rawCrossTs) {
+      const hasCabangCache = Boolean(localStorage.getItem(resolveStorageKey(STORAGE_KEYS.CABANG)));
+      if (hasCabangCache && Date.now() - Number(rawCrossTs) < CROSS_RESTART_PULL_WINDOW_MS) {
+        return true;
+      }
+    }
+    return false;
   } catch {
     return false;
   }
@@ -107,8 +120,10 @@ export function hasSessionPulled(scope: string): boolean {
 export function markSessionPulled(scope: string): void {
   if (typeof window === 'undefined') return;
   try {
+    const nowMs = String(Date.now());
     const nowIso = new Date().toISOString();
     sessionStorage.setItem(SESSION_PULL_PREFIX + scope, nowIso);
+    localStorage.setItem(CROSS_RESTART_PULL_PREFIX + scope, nowMs);
     localStorage.setItem('pakagan_last_sync_at_v1', nowIso);
   } catch {}
 }
@@ -118,14 +133,22 @@ export function clearSessionPulled(scope?: string): void {
   try {
     if (scope) {
       sessionStorage.removeItem(SESSION_PULL_PREFIX + scope);
+      localStorage.removeItem(CROSS_RESTART_PULL_PREFIX + scope);
       return;
     }
-    const toRemove: string[] = [];
+    const toRemoveSession: string[] = [];
     for (let i = 0; i < sessionStorage.length; i++) {
       const k = sessionStorage.key(i);
-      if (k && k.startsWith(SESSION_PULL_PREFIX)) toRemove.push(k);
+      if (k && k.startsWith(SESSION_PULL_PREFIX)) toRemoveSession.push(k);
     }
-    for (const k of toRemove) sessionStorage.removeItem(k);
+    for (const k of toRemoveSession) sessionStorage.removeItem(k);
+
+    const toRemoveLocal: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(CROSS_RESTART_PULL_PREFIX)) toRemoveLocal.push(k);
+    }
+    for (const k of toRemoveLocal) localStorage.removeItem(k);
   } catch {}
 }
 
@@ -135,9 +158,11 @@ export function canRunManualSync(
 ): { allowed: boolean; remainingSeconds: number } {
   if (typeof window === 'undefined') return { allowed: true, remainingSeconds: 0 };
   try {
-    const raw = sessionStorage.getItem(MANUAL_SYNC_TS_PREFIX + scope);
-    if (!raw) return { allowed: true, remainingSeconds: 0 };
-    const elapsed = Date.now() - Number(raw);
+    const sessionTs = Number(sessionStorage.getItem(MANUAL_SYNC_TS_PREFIX + scope) || 0);
+    const localTs = Number(localStorage.getItem(MANUAL_SYNC_TS_PREFIX + scope) || 0);
+    const latestTs = Math.max(isNaN(sessionTs) ? 0 : sessionTs, isNaN(localTs) ? 0 : localTs);
+    if (!latestTs) return { allowed: true, remainingSeconds: 0 };
+    const elapsed = Date.now() - latestTs;
     if (elapsed >= cooldownMs) return { allowed: true, remainingSeconds: 0 };
     return {
       allowed: false,
@@ -151,7 +176,9 @@ export function canRunManualSync(
 export function recordManualSync(scope: string): void {
   if (typeof window === 'undefined') return;
   try {
-    sessionStorage.setItem(MANUAL_SYNC_TS_PREFIX + scope, String(Date.now()));
+    const nowStr = String(Date.now());
+    sessionStorage.setItem(MANUAL_SYNC_TS_PREFIX + scope, nowStr);
+    localStorage.setItem(MANUAL_SYNC_TS_PREFIX + scope, nowStr);
   } catch {}
 }
 

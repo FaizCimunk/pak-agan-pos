@@ -42,6 +42,7 @@ import {
   getKaryawanUuid,
   hasSessionPulled,
   markSessionPulled,
+  clearSessionPulled,
   canRunManualSync,
   recordManualSync,
 } from '@/lib/db';
@@ -292,6 +293,7 @@ export default function AdminDashboardPage() {
 
   const handleLogoutOwner = () => {
     if (typeof window !== 'undefined') {
+      clearSessionPulled('admin_master');
       sessionStorage.removeItem(OWNER_AUTH_KEY);
       sessionStorage.removeItem('pakagan_user');
       localStorage.removeItem('pakagan_user');
@@ -443,7 +445,7 @@ export default function AdminDashboardPage() {
   const [manualSyncing, setManualSyncing] = useState<boolean>(false);
 
   const handleManualSyncAdmin = async () => {
-    const gate = canRunManualSync('admin_master', 15000);
+    const gate = canRunManualSync('admin_master', 20000);
     if (!gate.allowed) {
       alert(`Data baru saja disinkronkan. Tunggu ${gate.remainingSeconds} detik lagi sebelum sinkron ulang (hemat kuota D1).`);
       return;
