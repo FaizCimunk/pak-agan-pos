@@ -13,7 +13,16 @@ import {
   RefreshCw,
   CheckCircle2
 } from 'lucide-react';
-import { db, isBranchMatch, isCabangSyncedFromServer, setStandaloneOfflineMode } from '@/lib/db';
+import {
+  db,
+  isBranchMatch,
+  isCabangSyncedFromServer,
+  setStandaloneOfflineMode,
+  hasSessionPulled,
+  markSessionPulled,
+  canRunManualSync,
+  recordManualSync,
+} from '@/lib/db';
 import type { Cabang } from '@/lib/types';
 import AiBadgeFooter from '@/components/AiBadgeFooter';
 
@@ -101,13 +110,16 @@ export default function LoginPage() {
             staffCount: Array.isArray(kars) ? kars.filter((k: any) => k.role !== 'owner').length : 0,
             synced: isCabangSyncedFromServer(),
           });
+          if (!offlineOnly && navigator.onLine) {
+            markSessionPulled('login_prefetch');
+          }
         } catch (err) {
           console.warn('Prefetch cache login warning:', err);
         }
       };
 
       void hydrateCacheAndDeviceBranch(false).then(() => {
-        if (navigator.onLine) {
+        if (navigator.onLine && !hasSessionPulled('login_prefetch')) {
           void hydrateCacheAndDeviceBranch(true);
         }
       });
@@ -116,19 +128,26 @@ export default function LoginPage() {
 
   const handleRefreshOfflineCache = async () => {
     if (refreshingCache) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setErrorMsg('Internet sedang mati — memakai data cache terbaru yang tersimpan di HP ini.');
+      return;
+    }
+    const gate = canRunManualSync('login_prefetch', 20000);
+    if (!gate.allowed) {
+      setErrorMsg(`Data baru saja diperbarui. Tunggu ${gate.remainingSeconds} detik lagi sebelum sinkron ulang.`);
+      return;
+    }
+    recordManualSync('login_prefetch');
     setRefreshingCache(true);
     setErrorMsg(null);
     try {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        setErrorMsg('Internet sedang mati — memakai data cache terbaru yang tersimpan di HP ini.');
-        return;
-      }
       const [cabangs, menus, , kars] = await Promise.all([
         db.getCabangList(),
         db.getMenuList(),
         db.getKategoriList(),
         db.getAllKaryawan(),
       ]);
+      markSessionPulled('login_prefetch');
       const currentLockId = localStorage.getItem('pakagan_device_cabang_id');
       const matched = currentLockId ? cabangs.find(c => isBranchMatch(c.id, currentLockId)) || null : null;
       setDeviceBranch(matched);

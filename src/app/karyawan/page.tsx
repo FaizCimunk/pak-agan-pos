@@ -30,7 +30,7 @@ import {
   ArrowUpRight
 } from 'lucide-react';
 import { Karyawan, Cabang, Payroll, Absensi, PengeluaranKasbon, TabunganKaryawanItem } from '@/lib/types';
-import { db, isAbsensiApproved } from '@/lib/db';
+import { db, isAbsensiApproved, hasSessionPulled, markSessionPulled, clearSessionPulled } from '@/lib/db';
 import { formatRupiah, formatWaktu, formatKaryawanRole } from '@/lib/utils';
 import PayrollSlipModal from '@/components/PayrollSlipModal';
 import AiBadgeFooter from '@/components/AiBadgeFooter';
@@ -52,7 +52,7 @@ export default function KaryawanPortalPage() {
   const [kasbonMetode, setKasbonMetode] = useState<'laci' | 'transfer'>('laci');
   const [isSubmittingKasbon, setIsSubmittingKasbon] = useState<boolean>(false);
 
-  const refreshUserData = async () => {
+  const refreshUserData = async (forceCloud = false) => {
     if (typeof window === 'undefined') return;
     const storedUser = sessionStorage.getItem('pakagan_user');
     if (!storedUser) {
@@ -61,35 +61,41 @@ export default function KaryawanPortalPage() {
     }
 
     try {
+      const sessionScope = 'karyawan_portal';
+      const offlineOnly = !forceCloud && hasSessionPulled(sessionScope);
       const parsed: Karyawan = JSON.parse(storedUser);
-      const freshUser = await db.getKaryawanById(parsed.id) || parsed;
+      const freshUser = await db.getKaryawanById(parsed.id, { offlineOnly }) || parsed;
       setCurrentUser(freshUser);
 
-      const cbg = await db.getCabangById(freshUser.cabang_id);
+      const cbg = await db.getCabangById(freshUser.cabang_id, { offlineOnly });
       if (cbg) setUserCabang(cbg);
 
-      const allPayrolls = await db.getPayrollList();
+      const allPayrolls = await db.getPayrollList({ offlineOnly });
       const myPayrolls = allPayrolls.filter(p => p.karyawan_id === freshUser.id);
       setPayrolls(myPayrolls);
 
-      const myAbsensi = await db.getAbsensiList(freshUser.id);
+      const myAbsensi = await db.getAbsensiList(freshUser.id, undefined, undefined, { offlineOnly });
       setAbsensiList(myAbsensi);
 
-      const allExpenses = await db.getPengeluaranList();
+      const allExpenses = await db.getPengeluaranList(freshUser.cabang_id, { offlineOnly });
       const myExpenses = allExpenses.filter(e => e.karyawan_id === freshUser.id && e.jenis === 'kasbon');
       setExpenses(myExpenses);
 
-      const myTabungan = await db.getTabunganKaryawanList(freshUser.id);
+      const myTabungan = await db.getTabunganKaryawanList(freshUser.id, { offlineOnly });
       setTabunganLogs(myTabungan);
+
+      if (!offlineOnly && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        markSessionPulled(sessionScope);
+      }
     } catch (e) {
       window.location.href = '/';
     }
   };
 
   useEffect(() => {
-    refreshUserData();
+    void refreshUserData(false);
 
-    const handleUpdate = () => refreshUserData();
+    const handleUpdate = () => void refreshUserData(false);
     window.addEventListener('pak_agan_db_updated', handleUpdate);
     window.addEventListener('storage', handleUpdate);
 
@@ -101,6 +107,7 @@ export default function KaryawanPortalPage() {
 
   const handleLogout = () => {
     if (typeof window !== 'undefined') {
+      clearSessionPulled('karyawan_portal');
       sessionStorage.removeItem('pakagan_user');
       sessionStorage.removeItem('pakagan_kasir_session');
       window.location.href = '/';

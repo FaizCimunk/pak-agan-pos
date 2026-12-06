@@ -86,7 +86,10 @@ export default function PosHeader({
     const handleOnline = async () => {
       setIsOnline(true);
       if (!isStandaloneOfflineMode()) {
-        await checkAndSync();
+        try {
+          await db.syncAllOfflineQueues();
+        } catch {}
+        await checkPending();
       }
     };
     const handleOffline = () => setIsOnline(false);

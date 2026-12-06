@@ -947,8 +947,8 @@ export class PosDatabase {
     return this.getCabangList(options);
   }
 
-  async getCabangById(id: string): Promise<Cabang | undefined> {
-    const list = await this.getCabangList();
+  async getCabangById(id: string, options?: { offlineOnly?: boolean }): Promise<Cabang | undefined> {
+    const list = await this.getCabangList(options);
     return list.find(c => isBranchMatch(c.id, id));
   }
 
@@ -1577,8 +1577,8 @@ export class PosDatabase {
     return { success: true, user };
   }
 
-  async getKaryawanById(karyawanId: string): Promise<Karyawan | undefined> {
-    const list = await this.getAllKaryawan();
+  async getKaryawanById(karyawanId: string, options?: { offlineOnly?: boolean }): Promise<Karyawan | undefined> {
+    const list = await this.getAllKaryawan(options);
     return list.find(k => k.id === karyawanId);
   }
 
@@ -2232,7 +2232,7 @@ export class PosDatabase {
           .from('absensi')
           .select('*')
           .order('tanggal', { ascending: false })
-          .limit(tanggal ? 200 : cabangId && cabangId !== 'all' ? 300 : 800);
+          .limit(tanggal ? 150 : cabangId && cabangId !== 'all' ? 200 : 350);
         if (karyawanId && karyawanId !== 'all') {
           const karUuid = getKaryawanUuid(karyawanId);
           if (karUuid) query = query.eq('karyawan_id', karUuid);
@@ -3662,7 +3662,7 @@ export class PosDatabase {
     let cloudShifts: any[] = [];
     if (this.isCloudAllowed(prefetched?.offlineOnly) && supabase) {
       try {
-        let query = supabase.from('shift').select('*').order('waktu_buka', { ascending: false }).range(0, 499);
+        let query = supabase.from('shift').select('*').order('waktu_buka', { ascending: false }).range(0, 199);
         if (cabangId && cabangId !== 'all') {
           const targetUuid = getBranchUuid(cabangId);
           if (targetUuid) query = query.eq('cabang_id', targetUuid);
@@ -4670,7 +4670,7 @@ export class PosDatabase {
     if (this.isCloudAllowed(options?.offlineOnly) && supabase) {
       try {
         const { data, error } = await withQueryTimeout(
-          supabase.from('payroll').select('*').order('tanggal_kunci', { ascending: false }).limit(500)
+          supabase.from('payroll').select('*').order('tanggal_kunci', { ascending: false }).limit(250)
         );
         if (!error && data) {
           const mapped = data.map((d: any) => ({
@@ -4706,7 +4706,7 @@ export class PosDatabase {
   ): Promise<TabunganKaryawanItem[]> {
     if (this.isCloudAllowed(options?.offlineOnly) && supabase) {
       try {
-        let query = supabase.from('tabungan_karyawan_log').select('*').order('created_at', { ascending: false }).limit(400);
+        let query = supabase.from('tabungan_karyawan_log').select('*').order('created_at', { ascending: false }).limit(250);
         if (karyawanId) {
           const karUuid = getKaryawanUuid(karyawanId);
           if (karUuid) query = query.eq('karyawan_id', karUuid);
@@ -5492,7 +5492,7 @@ export class PosDatabase {
     let cloudList: KirimanBahanPusat[] = [];
     if (isSupabaseConfigured && supabase) {
       try {
-        let query = supabase.from('kiriman_bahan_pusat').select('*').order('tanggal', { ascending: false });
+        let query = supabase.from('kiriman_bahan_pusat').select('*').order('tanggal', { ascending: false }).limit(150);
         if (cabangId && cabangId !== 'all') {
           const targetUuid = getBranchUuid(cabangId);
           if (targetUuid) query = query.eq('cabang_id', targetUuid);
@@ -5915,7 +5915,7 @@ export class PosDatabase {
     let cloudFetchOk = false;
     if (this.isCloudAllowed(options?.offlineOnly) && supabase) {
       try {
-        let query = supabase.from('pembayaran_fixed_cost_bulanan').select('*').order('created_at', { ascending: false }).limit(500);
+        let query = supabase.from('pembayaran_fixed_cost_bulanan').select('*').order('created_at', { ascending: false }).limit(250);
         if (periodeBulan) query = query.eq('periode_bulan', periodeBulan);
         if (cabangId && cabangId !== 'all') {
           const targetUuid = getBranchUuid(cabangId);
@@ -6836,7 +6836,7 @@ export class PosDatabase {
           .from('rekap_penjualan_harian')
           .select('*')
           .order('tanggal', { ascending: false })
-          .range(0, 600);
+          .range(0, 349);
         if (startDate) query = query.gte('tanggal', startDate);
         if (endDate) query = query.lte('tanggal', endDate);
         const { data, error } = await withQueryTimeout(query);

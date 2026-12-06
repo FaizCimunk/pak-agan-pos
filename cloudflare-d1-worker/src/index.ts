@@ -500,7 +500,7 @@ export default {
       if (request.method === 'GET' || request.method === 'HEAD') {
         const { whereSql, bindings } = buildWhere(table, url.searchParams);
         const orderSql = buildOrder(table, url.searchParams.get('order'));
-        const limitNum = url.searchParams.get('limit') ? Math.min(Math.max(Number(url.searchParams.get('limit')), 0), 5000) : 1000;
+        const limitNum = url.searchParams.get('limit') ? Math.min(Math.max(Number(url.searchParams.get('limit')), 0), 2000) : 400;
         const offsetNum = url.searchParams.get('offset') ? Math.max(Number(url.searchParams.get('offset')), 0) : 0;
 
         let totalCount = 0;
